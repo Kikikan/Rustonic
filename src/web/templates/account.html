@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Account{% endblock %}
+{% block content %}
+<h1>{{ user.display_name }}</h1>
+<dl>
+<dt>Username</dt>
+<dd>{{ user.username }}</dd>
+<dt>Role</dt>
+<dd>{% if user.is_admin %}Administrator{% else %}User{% endif %}</dd>
+</dl>
+<form method="post" action="/auth/logout">
+<button>Sign out</button>
+</form>
+{% endblock %}

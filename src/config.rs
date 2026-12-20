@@ -69,6 +69,12 @@ fn invalid(setting: &str, problem: impl fmt::Display) -> ConfigError {
 #[derive(Default)]
 pub struct Secret(String);
 
+impl Secret {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -370,18 +376,24 @@ fn read_secret(setting: &str, path: &Path) -> Result<Secret, ConfigError> {
 }
 
 /// Accepts `https` URLs, and `http` only on this machine.
-fn check_url(text: &str) -> Result<Uri, String> {
+pub fn check_secure_url(text: &str) -> Result<Uri, String> {
     let uri: Uri = text
         .parse()
         .map_err(|_| format!("`{text}` is not a valid URL"))?;
     let host = uri.host().unwrap_or_default();
     let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
     match uri.scheme_str() {
-        Some("https") => {}
-        Some("http") if local => {}
-        Some("http") => return Err("must use https, except on localhost".to_owned()),
-        _ => return Err(format!("`{text}` must start with https://")),
+        Some("https") => Ok(uri),
+        Some("http") if local => Ok(uri),
+        Some("http") => Err("must use https, except on localhost".to_owned()),
+        _ => Err(format!("`{text}` must start with https://")),
     }
+}
+
+/// Like `check_secure_url`, but without credentials, query or fragment.
+fn check_url(text: &str) -> Result<Uri, String> {
+    let uri = check_secure_url(text)?;
+    let host = uri.host().unwrap_or_default();
     if host.is_empty() || uri.authority().is_some_and(|a| a.as_str().contains('@')) {
         return Err(format!("`{text}` is not a valid URL"));
     }
@@ -397,8 +409,18 @@ fn origin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error
     if uri.path() != "/" {
         return Err(D::Error::custom("must not contain a path"));
     }
-    // Browsers send the origin in lower case, and it will be compared with this value.
-    Ok(text.trim_end_matches('/').to_lowercase())
+    // Browsers send the origin in lower case and without the default port, and it is compared with
+    // this value.
+    let origin = text.trim_end_matches('/').to_lowercase();
+    let default_port = if origin.starts_with("https:") {
+        ":443"
+    } else {
+        ":80"
+    };
+    Ok(origin
+        .strip_suffix(default_port)
+        .unwrap_or(&origin)
+        .to_owned())
 }
 
 fn issuer<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
@@ -501,7 +523,7 @@ mod tests {
     fn example_is_valid() {
         let config = load(EXAMPLE, &[]).ok().unwrap();
         assert_eq!(config.public_url, "https://music.example.com");
-        assert_eq!(config.oidc.client_secret.0, "s3cret");
+        assert_eq!(config.oidc.client_secret.expose(), "s3cret");
         assert_eq!(config.scan.interval, Duration::from_secs(86_400));
         assert_eq!(config.transcoding.cache_size, 2_000_000_000);
         assert!(config.scim.is_none());
@@ -555,6 +577,22 @@ mod tests {
             load(&EXAMPLE.replace("watch =", "wach ="), &[]),
             &["scan", "wach"],
         );
+    }
+
+    #[test]
+    fn public_url_becomes_an_origin() {
+        for (written, origin) in [
+            (
+                "https://Music.Example.com:443/",
+                "https://music.example.com",
+            ),
+            ("http://localhost:80", "http://localhost"),
+            ("https://a.example:80", "https://a.example:80"),
+            ("https://a.example:8443", "https://a.example:8443"),
+        ] {
+            let config = load(EXAMPLE, &[("RUSTONIC_PUBLIC_URL", written)]);
+            assert_eq!(config.ok().unwrap().public_url, origin);
+        }
     }
 
     #[test]

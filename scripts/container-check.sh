@@ -90,7 +90,7 @@ pass "an invalid setting stops startup and is named"
 
 start
 pass "starts read-only, without capabilities and as an arbitrary user"
-"$engine" logs "$name" 2>&1 | grep -q 'migrations applied: 1' || fail "the database was not created"
+"$engine" logs "$name" 2>&1 | grep -q 'migrations applied: [1-9]' || fail "the database was not created"
 "$engine" exec "$name" wget -q -O - http://127.0.0.1:4533/health | grep -q '"ok"' \
     || fail "/health does not answer"
 pass "/health answers"

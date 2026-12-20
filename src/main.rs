@@ -1,11 +1,14 @@
 //! Startup, router and graceful shutdown.
 
-// Every setting is read and checked from the start, but some are first used by later milestones.
-// Remove this once transcoding is in place.
-#[allow(dead_code)]
+mod auth;
+#[allow(
+    dead_code,
+    reason = "some settings are first used by later milestones; remove this after transcoding"
+)]
 mod config;
 mod db;
 mod health;
+mod web;
 
 use std::error::Error;
 use std::fs;
@@ -13,15 +16,18 @@ use std::future::Future;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::FromRef;
 use axum::routing::get;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tracing_subscriber::EnvFilter;
 
+use crate::auth::Oidc;
 use crate::config::Config;
 use crate::db::Db;
 
@@ -32,6 +38,20 @@ const USAGE: &str = "usage: rustonic [--config FILE] [healthcheck]";
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const DATABASE_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const RUNTIME_STOP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// What request handlers share.
+#[derive(Clone)]
+struct AppState {
+    config: Arc<Config>,
+    db: Db,
+    oidc: Arc<Oidc>,
+}
+
+impl FromRef<AppState> for Db {
+    fn from_ref(state: &AppState) -> Self {
+        state.db.clone()
+    }
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -114,9 +134,15 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
     let listener = TcpListener::bind(config.listen)
         .await
         .map_err(|error| format!("setting `listen`: cannot use {}: {error}", config.listen))?;
+    let config = Arc::new(config);
+    let state = AppState {
+        oidc: Arc::new(Oidc::new(Arc::clone(&config))?),
+        config,
+        db: db.clone(),
+    };
     tracing::info!("listening on {}", listener.local_addr()?);
 
-    serve(listener, router(db.clone()), stop).await?;
+    serve(listener, router(state), stop).await?;
 
     let optimize = db.write(|connection| connection.execute_batch("PRAGMA optimize"));
     match timeout(DATABASE_CLOSE_TIMEOUT, optimize).await {
@@ -128,10 +154,11 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn router(db: Db) -> Router {
+fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health::health))
-        .with_state(db)
+        .merge(web::router(&state))
+        .with_state(state)
 }
 
 /// Serves until `stop` completes, then gives open requests a short time to finish.

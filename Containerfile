@@ -6,7 +6,7 @@ WORKDIR /src
 RUN apk add --no-cache musl-dev
 
 # Build the dependencies with an empty program first, so that they are cached.
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock askama.toml ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release --locked
 
 COPY migrations ./migrations

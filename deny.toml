@@ -1,6 +1,11 @@
 # Checked by `cargo deny check`. An ignored advisory needs a reason and the owner's approval.
 [advisories]
-ignore = []
+ignore = [
+    # Leaks RSA private keys through timing. Only public keys are used here, to check the signatures
+    # of the OpenID Connect provider. Approved by the owner on 2026-12-20. Remove this when
+    # openidconnect moves to rsa 0.10.
+    "RUSTSEC-2023-0071",
+]
 
 [licenses]
 # Only licences compatible with AGPL-3.0-or-later.
@@ -8,6 +13,7 @@ allow = [
     "AGPL-3.0-or-later",
     "Apache-2.0",
     "BSD-3-Clause",
+    "ISC",
     "MIT",
     "Unicode-3.0",
     "Zlib",
