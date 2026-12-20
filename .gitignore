@@ -1,0 +1,18 @@
+/target
+
+# Local development: configuration, secrets, database, cache and music
+/dev/
+
+# A real configuration, secrets and databases never belong in the repository
+/config.toml
+/secrets/
+.env
+*.db
+*.db-shm
+*.db-wal
+
+# Reports from cargo mutants
+/mutants.out*/
+
+.idea
+*.iml
