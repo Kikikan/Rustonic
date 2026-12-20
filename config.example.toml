@@ -1,0 +1,43 @@
+# Rustonic configuration. The container reads it from /config/config.toml.
+#
+# Environment variables override single settings: RUSTONIC_ plus the name in capitals,
+# with a double underscore after the section name. Lists are separated by commas.
+#   RUSTONIC_LISTEN=0.0.0.0:8080
+#   RUSTONIC_OIDC__CLIENT_ID=rustonic
+#   RUSTONIC_TRUSTED_PROXIES=10.0.0.0/8,192.168.1.5
+# Music folders can only be set in this file.
+
+public_url = "https://music.example.com"
+listen = "0.0.0.0:4533"
+data_dir = "/data"
+cache_dir = "/cache"
+trusted_proxies = ["10.0.0.0/8"]
+
+[[music_folder]]
+name = "Music"
+path = "/music"
+
+[scan]
+watch = true
+interval = "24h"
+
+[oidc]
+issuer = "https://id.example.com"
+client_id = "rustonic"
+client_secret_file = "/run/secrets/oidc_client_secret"
+provider_name = "Pocket ID"                    # shown on the sign-in button
+scopes = ["openid", "profile", "email", "groups"]
+username_claim = "preferred_username"
+groups_claim = "groups"
+admin_group = "music-admins"
+# allowed_group = "music"                      # only if the provider cannot restrict sign-in
+# max_login_age = "90d"                        # only for providers without SCIM
+
+# Leave this section out to turn SCIM off.
+# [scim]
+# token_file = "/run/secrets/scim_token"
+
+[transcoding]
+ffmpeg = "ffmpeg"
+max_jobs = 2
+cache_size = "2GB"

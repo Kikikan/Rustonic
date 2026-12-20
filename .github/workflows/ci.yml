@@ -1,0 +1,109 @@
+# Checks every change, and publishes the tested image to ghcr.io:
+#   push to master or main   edge, sha-<commit>
+#   tag such as v1.2.3       1.2.3, latest
+# Pull requests are checked but never published.
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Never stop a run halfway through publishing.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # The same version as in the Containerfile.
+  RUST_VERSION: "1.100.1"
+
+jobs:
+  code:
+    name: Code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Lints
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: Dependencies
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+
+  podman:
+    name: Container contract (Podman)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and check the image
+        run: bash scripts/container-check.sh
+        env:
+          CONTAINER_ENGINE: podman
+
+  docker:
+    name: Container contract (Docker) and publishing
+    needs: [code, podman]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and check the image
+        run: bash scripts/container-check.sh
+        env:
+          CONTAINER_ENGINE: docker
+
+      - name: Publish
+        if: >-
+          github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Image names must be lower case.
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#v}
+            tags=("$version" latest)
+          else
+            version=edge
+            tags=(edge "sha-${GITHUB_SHA::7}")
+          fi
+
+          # Adds labels on top of the image that was just checked, without building it again.
+          echo "FROM rustonic:check" | docker build -t rustonic:publish \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$version" -
+
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for tag in "${tags[@]}"; do
+            docker tag rustonic:publish "$image:$tag"
+            docker push "$image:$tag"
+            echo "- \`$image:$tag\`" >> "$GITHUB_STEP_SUMMARY"
+          done

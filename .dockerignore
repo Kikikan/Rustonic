@@ -1,0 +1,6 @@
+# Only what the build needs, so no secret, configuration or database can reach an image layer.
+*
+!Cargo.toml
+!Cargo.lock
+!src
+!migrations
