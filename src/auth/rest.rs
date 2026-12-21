@@ -26,6 +26,7 @@ const TRACKED_ADDRESSES: usize = 10_000;
 #[derive(Debug)]
 pub struct RestUser {
     id: i64,
+    key_id: i64,
     username: String,
     is_admin: bool,
 }
@@ -33,6 +34,11 @@ pub struct RestUser {
 impl RestUser {
     pub fn id(&self) -> i64 {
         self.id
+    }
+
+    /// The API key this request came with.
+    pub fn key_id(&self) -> i64 {
+        self.key_id
     }
 
     pub fn username(&self) -> &str {
@@ -108,6 +114,7 @@ pub async fn authenticate(
     };
     Ok(RestUser {
         id: owner.user_id,
+        key_id: owner.key_id,
         username: owner.username,
         is_admin: owner.is_admin,
     })

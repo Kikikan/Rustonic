@@ -40,6 +40,7 @@ struct AdminPage {
     users: Vec<Account>,
     scanning: bool,
     count: u64,
+    denied: Option<String>,
     scim_enabled: bool,
     last_request: Option<String>,
 }
@@ -61,7 +62,7 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
     let stored = state
         .db
         .read(move |connection| {
-            let users = users::list_for_admin(connection)?;
+            let users = users::list_for_admin(connection, !scim_enabled)?;
             let last = if scim_enabled {
                 scim::last_activity(connection, &issuer)?
             } else {
@@ -78,7 +79,9 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
         .into_iter()
         .map(|account| {
             let user = account.user;
-            let status = if account.manually_disabled {
+            let status = if account.deleted {
+                "Deleted by the provider"
+            } else if account.manually_disabled {
                 "Disabled by an administrator"
             } else if !account.active {
                 "Disabled"
@@ -87,6 +90,9 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
             } else {
                 "Active"
             };
+            // With SCIM on, only the provider can undo what it did.
+            let can_enable = user.id != admin
+                && (account.manually_disabled || (!scim_enabled && !account.active));
             Account {
                 id: user.id,
                 username: user.username,
@@ -94,8 +100,8 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
                 is_admin: user.is_admin,
                 status,
                 last_login: user.last_login_at.map(date_time),
-                can_disable: user.id != admin && !account.manually_disabled,
-                can_enable: user.id != admin && account.manually_disabled,
+                can_disable: user.id != admin && !account.manually_disabled && !can_enable,
+                can_enable,
             }
         })
         .collect();
@@ -106,6 +112,7 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
             users,
             scanning,
             count,
+            denied: state.library.denied(),
             scim_enabled,
             last_request: last.map(date_time),
         },
@@ -133,11 +140,12 @@ async fn change_access(state: &AppState, actor: i64, id: i64, disable: bool) -> 
             "You cannot change access to your own account.",
         );
     }
+    let scim = state.config.scim.is_some();
     let result = state
         .db
         .write(move |connection| {
             let transaction = connection.transaction()?;
-            let outcome = users::set_admin_disabled(&transaction, actor, id, disable)?;
+            let outcome = users::set_admin_disabled(&transaction, actor, id, disable, scim)?;
             transaction.commit()?;
             Ok(outcome)
         })

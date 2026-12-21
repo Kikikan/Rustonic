@@ -48,6 +48,16 @@ impl Setup {
         Self { provider, server }
     }
 
+    /// The same data and provider, with SCIM turned off.
+    pub fn restart_without_scim(self) -> Self {
+        let Self { provider, server } = self;
+        let dir = server.dir();
+        drop(server);
+        let issuer = provider.issuer();
+        let server = Server::start_with(&dir, &[("RUSTONIC_OIDC__ISSUER", &issuer)]);
+        Self { provider, server }
+    }
+
     pub fn browser(&self) -> Browser {
         Browser::new(&self.server)
     }

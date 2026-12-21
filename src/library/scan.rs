@@ -1,6 +1,7 @@
 //! One scan of every music folder. It runs on a blocking thread and writes in batches.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -9,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
+use crate::access::{Denied, is_denied};
 use crate::auth::now;
 use crate::db::library::{self as stored, AlbumRecord, KnownTrack, TrackRecord};
 use crate::db::{Db, DbError};
@@ -42,6 +44,8 @@ pub struct Report {
     pub failed: usize,
     /// Folders left as they were, because they were unreadable or suddenly empty.
     pub skipped_folders: Vec<String>,
+    /// What could not be read because of missing permissions.
+    pub denied: Denied,
     /// The scan stopped early because the server is stopping.
     pub interrupted: bool,
 }
@@ -86,9 +90,10 @@ fn scan_folder(
     stop: &AtomicBool,
     report: &mut Report,
 ) -> Result<(), DbError> {
-    let listing = match walk::walk(&folder.path, stop) {
+    let mut listing = match walk::walk(&folder.path, stop) {
         Ok(listing) => listing,
         Err(error) => {
+            report.denied.note(&error, &folder.path);
             tracing::warn!(
                 "music folder `{}` at {} cannot be read, so it is left as it was: {error}",
                 folder.name,
@@ -98,6 +103,7 @@ fn scan_folder(
             return Ok(());
         }
     };
+    report.denied.add(std::mem::take(&mut listing.denied));
     if stop.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -127,7 +133,13 @@ fn scan_folder(
 
     let directory_ids = db.write_blocking(|connection| {
         let transaction = connection.transaction()?;
-        let ids = write_directories(&transaction, folder, &listing, &known_directories)?;
+        let ids = write_directories(
+            &transaction,
+            folder,
+            &listing,
+            &known_directories,
+            &mut report.denied,
+        )?;
         let gone: Vec<i64> = known_directories
             .iter()
             .filter(|(path, _)| !ids.contains_key(*path) && !under_unreadable(path))
@@ -187,6 +199,12 @@ fn scan_folder(
                 Ok(record) => {
                     changes.push(Change::Write(known_track.map(|t| t.id), Box::new(record)));
                 }
+                // Not remembered: correcting the permissions does not change the file's
+                // modification time, so it would never be tried again.
+                Err(ReadError::Io(error)) if is_denied(&error) => {
+                    report.failed += 1;
+                    report.denied.note(&error, &folder.path.join(&file.path));
+                }
                 Err(problem) => {
                     report.failed += 1;
                     unreadable.push((file.path.clone(), size, file.mtime));
@@ -216,6 +234,7 @@ fn write_directories(
     folder: &Folder,
     listing: &Listing,
     known: &HashMap<String, stored::KnownDirectory>,
+    denied: &mut Denied,
 ) -> rusqlite::Result<HashMap<String, i64>> {
     let mut ids = HashMap::new();
     for directory in &listing.directories {
@@ -239,7 +258,7 @@ fn write_directories(
             continue;
         }
         let cover = match &wanted {
-            Some((path, size, mtime)) => match read_image(&folder.path.join(path)) {
+            Some((path, size, mtime)) => match read_image(&folder.path.join(path), denied) {
                 Some(image) => {
                     let artwork =
                         stored::upsert_artwork(connection, &image, folder.id, path, false)?;
@@ -254,11 +273,13 @@ fn write_directories(
     Ok(ids)
 }
 
-fn read_image(path: &Path) -> Option<Image> {
+fn read_image(path: &Path, denied: &mut Denied) -> Option<Image> {
     match fs::read(path) {
         Ok(data) => Image::from_bytes(&data),
         Err(error) => {
-            tracing::warn!("cannot read the image {}: {error}", path.display());
+            if !denied.note(&error, path) {
+                tracing::warn!("cannot read the image {}: {error}", path.display());
+            }
             None
         }
     }
@@ -289,11 +310,30 @@ fn write_changes(db: &Db, folder_id: i64, changes: Vec<Change>) -> Result<(), Db
     Ok(())
 }
 
+enum ReadError {
+    Io(io::Error),
+    Tags(String),
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(f),
+            Self::Tags(problem) => f.write_str(problem),
+        }
+    }
+}
+
 /// Reads the tags and the fingerprint of one file.
-fn read_file(folder: &Folder, directory_id: i64, file: &FileInfo) -> Result<TrackRecord, String> {
+fn read_file(
+    folder: &Folder,
+    directory_id: i64,
+    file: &FileInfo,
+) -> Result<TrackRecord, ReadError> {
     let path = folder.path.join(&file.path);
-    let tags = tags::read(&path).map_err(|error| error.to_string())?;
-    let fingerprint = fingerprint(&path, file.size).map_err(|error| error.to_string())?;
+    // First, because it tells a missing permission from a broken file.
+    let fingerprint = fingerprint(&path, file.size).map_err(ReadError::Io)?;
+    let tags = tags::read(&path).map_err(|error| ReadError::Tags(error.to_string()))?;
     Ok(record(folder.id, directory_id, file, tags, fingerprint))
 }
 

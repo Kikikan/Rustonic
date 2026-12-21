@@ -65,10 +65,12 @@ CREATE TABLE bookmarks (
 
 CREATE INDEX bookmarks_by_track ON bookmarks(track_id);
 
--- A report updates the user's timeline. A completed report removes it in the same
--- transaction as the play count update.
+-- One timeline per player, which is an API key and the app's name. A completed report removes it
+-- in the same transaction as the play count update.
 CREATE TABLE now_playing (
-    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    api_key_id INTEGER NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
     track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
     player TEXT NOT NULL,
     updated_ms INTEGER NOT NULL,
@@ -77,7 +79,10 @@ CREATE TABLE now_playing (
     rate REAL NOT NULL,
     listened_ms INTEGER NOT NULL,
     timeline INTEGER NOT NULL CHECK (timeline IN (0, 1)),
-    ignore_scrobble INTEGER NOT NULL CHECK (ignore_scrobble IN (0, 1))
+    ignore_scrobble INTEGER NOT NULL CHECK (ignore_scrobble IN (0, 1)),
+    UNIQUE (api_key_id, player)
 ) STRICT;
+
+CREATE INDEX now_playing_by_user ON now_playing(user_id);
 
 CREATE INDEX now_playing_by_track ON now_playing(track_id);

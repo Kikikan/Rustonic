@@ -60,6 +60,8 @@ pub struct Profile {
     pub subject: String,
     pub username: Option<String>,
     pub is_admin: bool,
+    /// SCIM is on, so the display name of a provisioned user comes from there.
+    pub scim: bool,
 }
 
 /// Creates or updates the user and returns the ID, or `None` if the account is disabled.
@@ -82,10 +84,12 @@ pub fn sign_in(
         Some((id, true)) => {
             // The username stays, so that music apps keep working after a rename.
             connection.execute(
-                "UPDATE users SET display_name = coalesce(?2, display_name), is_admin = ?3,
-                     sign_in_refused = 0, last_login_at = ?4
+                "UPDATE users SET is_admin = ?3, sign_in_refused = 0, last_login_at = ?4,
+                     display_name = CASE
+                         WHEN ?5 AND EXISTS (SELECT 1 FROM scim_profiles WHERE user_id = ?1)
+                         THEN display_name ELSE coalesce(?2, display_name) END
                  WHERE id = ?1",
-                params![id, profile.username, profile.is_admin, now],
+                params![id, profile.username, profile.is_admin, now, profile.scim],
             )?;
             Ok(Some(id))
         }
@@ -144,22 +148,28 @@ pub struct AdminUser {
     pub active: bool,
     pub manually_disabled: bool,
     pub sign_in_refused: bool,
+    pub deleted: bool,
 }
 
-pub fn list_for_admin(connection: &Connection) -> rusqlite::Result<Vec<AdminUser>> {
+/// Users the provider deleted are listed only on request.
+pub fn list_for_admin(
+    connection: &Connection,
+    with_deleted: bool,
+) -> rusqlite::Result<Vec<AdminUser>> {
     let mut statement = connection.prepare_cached(&format!(
-        "SELECT {}, active, d.user_id IS NOT NULL, sign_in_refused
+        "SELECT {}, active, d.user_id IS NOT NULL, sign_in_refused, deleted_at IS NOT NULL
          FROM users LEFT JOIN admin_disabled_users AS d ON d.user_id = users.id
-         WHERE deleted_at IS NULL ORDER BY username COLLATE NOCASE",
+         WHERE deleted_at IS NULL OR ?1 ORDER BY username COLLATE NOCASE",
         User::COLUMNS,
     ))?;
     statement
-        .query_map([], |row| {
+        .query_map([with_deleted], |row| {
             Ok(AdminUser {
                 user: User::from_row(row)?,
                 active: row.get(5)?,
                 manually_disabled: row.get(6)?,
                 sign_in_refused: row.get(7)?,
+                deleted: row.get(8)?,
             })
         })?
         .collect()
@@ -172,12 +182,15 @@ pub enum AccessChange {
 }
 
 /// A local disable wins over SCIM while both keep using the existing effective active flag.
+/// With SCIM off, the provider can no longer take back its own disable or deletion, so enabling
+/// a user undoes those as well.
 /// The caller must hold a write transaction.
 pub fn set_admin_disabled(
     connection: &Connection,
     actor: i64,
     target: i64,
     disable: bool,
+    scim: bool,
 ) -> rusqlite::Result<AccessChange> {
     let actor_allowed: bool = connection.query_row(
         "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1
@@ -189,8 +202,8 @@ pub fn set_admin_disabled(
         return Ok(AccessChange::Forbidden);
     }
     let exists: bool = connection.query_row(
-        "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1 AND deleted_at IS NULL)",
-        [target],
+        "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1 AND (deleted_at IS NULL OR ?2))",
+        params![target, !scim && !disable],
         |row| row.get(0),
     )?;
     if !exists {
@@ -202,6 +215,15 @@ pub fn set_admin_disabled(
             [target],
         )?;
         apply_active(connection, target, false)?;
+    } else if !scim {
+        for change in [
+            "DELETE FROM admin_disabled_users WHERE user_id = ?1",
+            "UPDATE scim_profiles SET active = 1 WHERE user_id = ?1",
+            "UPDATE users SET deleted_at = NULL WHERE id = ?1",
+        ] {
+            connection.execute(change, [target])?;
+        }
+        apply_active(connection, target, true)?;
     } else if connection.execute(
         "DELETE FROM admin_disabled_users WHERE user_id = ?1",
         [target],

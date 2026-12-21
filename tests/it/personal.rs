@@ -3,7 +3,7 @@ use std::fs;
 use serde_json::{Value, json};
 
 use crate::api::{App, create_key};
-use crate::library::{wait_for, write_mp3};
+use crate::library::{wait_for, write_mp3, write_tagged};
 use crate::sign_in::{ADMINS, Setup};
 
 struct Library {
@@ -52,6 +52,30 @@ impl Library {
         let answer = self.app.json(method, &format!("{user}&{query}")).await;
         assert_eq!(answer["status"], "ok", "{method}: {answer}");
         answer
+    }
+
+    /// Everything that plays, as `user` sees it, for one account.
+    async fn playing(&self, user: &str, account: &str) -> Vec<Value> {
+        let answer = self.call(user, "getNowPlaying", "").await;
+        let entries = answer["nowPlaying"]["entry"].as_array().unwrap();
+        entries
+            .iter()
+            .filter(|entry| entry["username"] == account)
+            .cloned()
+            .collect()
+    }
+
+    async fn rescan(&self, count: i64) {
+        self.call(&self.bob, "startScan", "").await;
+        wait_for(&self.app, &self.bob, |status| {
+            status["scanning"] == false && status["count"] == count
+        })
+        .await;
+    }
+
+    async fn plays(&self, user: &str, song: &str) -> Value {
+        let answer = self.call(user, "getSong", &format!("id={song}")).await;
+        answer["song"]["playCount"].clone()
     }
 
     async fn error(&self, user: &str, method: &str, query: &str, code: i64) {
@@ -121,13 +145,13 @@ async fn annotations_and_play_counts_only_follow_the_authenticated_user() {
         l.call(alice, "getNowPlaying", "").await["nowPlaying"]["entry"][0]["id"],
         *second
     );
-    assert_eq!(
-        l.call(bob, "getNowPlaying", "username=alice").await["nowPlaying"]["entry"],
-        json!([])
-    );
+    // Everyone sees what plays, but the stars and ratings in it are the caller's.
+    let seen = l.playing(bob, "alice").await;
+    assert_eq!(seen[0]["id"], *second);
+    let seen = l.playing(alice, "alice").await;
+    assert_eq!(seen.len(), 1);
     l.call(alice, "scrobble", &format!("id={first}&id={first}&id={second}&time=1700000000000&time=1600000000000&time=1500000000000")).await;
-    l.error(alice, "scrobble", &format!("id={first}&id=tr-9999"), 70)
-        .await;
+    l.error(alice, "scrobble", "id=tr-9999", 70).await;
     let song = l.call(alice, "getSong", &format!("id={first}")).await;
     assert_eq!(song["song"]["playCount"], 2);
     assert_eq!(song["song"]["played"], "2023-11-14T22:13:20Z");
@@ -195,10 +219,8 @@ async fn playback_reports_estimate_position_and_count_once_on_stop() {
     assert_eq!(entry["positionMs"], 200);
     assert_eq!(entry["playbackRate"], 1.5);
     assert_eq!(entry["state"], "starting");
-    assert_eq!(
-        l.call(bob, "getNowPlaying", "").await["nowPlaying"]["entry"],
-        json!([])
-    );
+    assert_eq!(l.playing(bob, "alice").await[0]["positionMs"], 200);
+    assert!(l.playing(bob, "bob").await.is_empty());
     l.call(
         bob,
         "reportPlayback",
@@ -214,10 +236,7 @@ async fn playback_reports_estimate_position_and_count_once_on_stop() {
             [],
         )
         .unwrap();
-    assert_eq!(
-        l.call(alice, "getNowPlaying", "").await["nowPlaying"]["entry"][0]["state"],
-        "starting"
-    );
+    assert_eq!(l.playing(alice, "alice").await[0]["state"], "starting");
     l.call(
         bob,
         "reportPlayback",
@@ -553,4 +572,229 @@ async fn moving_and_retagging_keep_personal_data_until_the_track_is_purged() {
     .await;
     assert_eq!(l.setup.server.count("annotations"), 0);
     assert_eq!(l.setup.server.count("playlist_tracks"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn now_playing_shows_all_users_with_the_callers_annotations() {
+    let l = Library::start().await;
+    let Library {
+        alice, bob, first, ..
+    } = &l;
+    l.call(alice, "setRating", &format!("id={first}&rating=5"))
+        .await;
+    for user in [alice, bob] {
+        l.call(
+            user,
+            "reportPlayback",
+            &format!("mediaId={first}&mediaType=song&positionMs=0&state=playing"),
+        )
+        .await;
+    }
+    let mine = l.playing(alice, "alice").await;
+    let theirs = l.playing(bob, "alice").await;
+    assert_eq!((mine.len(), theirs.len()), (1, 1));
+    assert_eq!(l.playing(alice, "bob").await.len(), 1);
+    assert_eq!(mine[0]["userRating"], 5);
+    assert!(theirs[0]["userRating"].is_null());
+    assert_ne!(
+        mine[0]["playerId"],
+        l.playing(alice, "bob").await[0]["playerId"]
+    );
+
+    l.setup
+        .server
+        .database()
+        .execute("UPDATE users SET active = 0 WHERE username = 'alice'", [])
+        .unwrap();
+    assert!(l.playing(bob, "alice").await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_players_of_one_account_keep_their_own_timelines() {
+    let l = Library::start().await;
+    let Library {
+        setup,
+        alice,
+        bob,
+        first,
+        second,
+        ..
+    } = &l;
+    let mut browser = setup.sign_in("1", "alice", &[]).await;
+    let tablet = format!("apiKey={}", create_key(&mut browser, "tablet").await);
+    // Another app with the same key, and the same app with another key.
+    let players = [
+        (format!("{alice}&c=one"), first),
+        (format!("{alice}&c=two"), second),
+        (format!("{tablet}&c=one"), first),
+    ];
+    let report = |song: &str, state: &str| {
+        format!("mediaId={song}&mediaType=song&positionMs=0&state={state}")
+    };
+    for (player, song) in &players {
+        l.call(player, "reportPlayback", &report(song, "playing"))
+            .await;
+    }
+    assert_eq!(l.playing(bob, "alice").await.len(), 3);
+    setup
+        .server
+        .database()
+        .execute("UPDATE now_playing SET updated_ms = updated_ms - 700", [])
+        .unwrap();
+    for (player, song) in &players {
+        l.call(player, "reportPlayback", &report(song, "stopped"))
+            .await;
+    }
+    assert_eq!(l.plays(alice, first).await, 2);
+    assert_eq!(l.plays(alice, second).await, 1);
+    assert!(l.playing(bob, "alice").await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_pause_does_not_lose_the_play() {
+    let l = Library::start().await;
+    let Library { alice, first, .. } = &l;
+    let report = |state: &str| format!("mediaId={first}&mediaType=song&positionMs=0&state={state}");
+    let database = l.setup.server.database();
+    let age = |milliseconds: i64| {
+        database
+            .execute(
+                "UPDATE now_playing SET updated_ms = updated_ms - ?1",
+                [milliseconds],
+            )
+            .unwrap();
+    };
+    l.call(alice, "reportPlayback", &report("playing")).await;
+    age(300);
+    l.call(alice, "reportPlayback", &report("paused")).await;
+    age(3 * 60 * 60 * 1000);
+    // The display forgets the pause, the timeline does not.
+    assert!(l.playing(alice, "alice").await.is_empty());
+    l.call(alice, "reportPlayback", &report("playing")).await;
+    assert_eq!(l.playing(alice, "alice").await[0]["state"], "playing");
+    age(300);
+    l.call(alice, "reportPlayback", &report("stopped")).await;
+    // Only both parts together are more than half of the second.
+    assert_eq!(l.plays(alice, first).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plays_and_queues_are_saved_without_the_songs_that_are_gone() {
+    let l = Library::start().await;
+    let Library {
+        alice,
+        first,
+        second,
+        ..
+    } = &l;
+    l.call(alice, "scrobble", &format!("id=tr-9999&id={second}"))
+        .await;
+    assert_eq!(l.plays(alice, second).await, 1);
+
+    let queue = format!("id=tr-9999&id={first}&id={second}");
+    l.call(
+        alice,
+        "savePlayQueueByIndex",
+        &format!("{queue}&currentIndex=2&position=600"),
+    )
+    .await;
+    let saved = l.call(alice, "getPlayQueueByIndex", "").await;
+    let saved = &saved["playQueueByIndex"];
+    assert_eq!(saved["entry"].as_array().unwrap().len(), 2);
+    assert_eq!(saved["currentIndex"], 1);
+    assert_eq!(saved["position"], 600);
+    l.call(
+        alice,
+        "savePlayQueue",
+        &format!("{queue}&current=tr-9999&position=600"),
+    )
+    .await;
+    let saved = l.call(alice, "getPlayQueue", "").await;
+    assert_eq!(saved["playQueue"]["current"], *first);
+    assert_eq!(saved["playQueue"]["position"], 0);
+    // A queue of unknown songs only does not replace the saved one.
+    l.error(alice, "savePlayQueue", "id=tr-9999&current=tr-9999", 70)
+        .await;
+
+    // A file that is only missing may come back, with its play and its place in the queue.
+    let file = l.setup.server.music_dir().join("first.mp3");
+    let away = file.with_extension("away");
+    fs::rename(&file, &away).unwrap();
+    l.rescan(1).await;
+    l.call(alice, "scrobble", &format!("id={first}")).await;
+    l.call(
+        alice,
+        "savePlayQueue",
+        &format!("id={first}&id={second}&current={second}"),
+    )
+    .await;
+    fs::rename(&away, &file).unwrap();
+    l.rescan(2).await;
+    assert_eq!(l.plays(alice, first).await, 1);
+    let saved = l.call(alice, "getPlayQueueByIndex", "").await;
+    assert_eq!(saved["playQueueByIndex"]["currentIndex"], 1);
+    assert_eq!(saved["playQueueByIndex"]["entry"][0]["id"], *first);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn correcting_album_tags_keeps_stars_and_ratings() {
+    let l = Library::start().await;
+    let Library {
+        alice, bob, album, ..
+    } = &l;
+    l.call(alice, "star", &format!("albumId={album}")).await;
+    l.call(alice, "setRating", &format!("id={album}&rating=4"))
+        .await;
+    l.call(bob, "setRating", &format!("id={album}&rating=2"))
+        .await;
+    let starred = l.call(alice, "getStarred2", "").await;
+    let since = starred["starred2"]["album"][0]["starred"].clone();
+    let folder = l.setup.server.music_dir();
+    // While the album still has a track, it keeps its star.
+    write_tagged(&folder.join("first.mp3"), "First", "Corrected", "Ann");
+    l.rescan(2).await;
+    let starred = l.call(alice, "getStarred2", "").await;
+    assert_eq!(starred["starred2"]["album"][0]["id"], *album);
+
+    // The new album's own rating wins over the old one's.
+    let song = l.call(bob, "search3", "query=corrected").await;
+    let corrected = &song["searchResult3"]["album"][0]["id"];
+    let corrected = corrected.as_str().unwrap();
+    l.call(bob, "setRating", &format!("id={corrected}&rating=5"))
+        .await;
+
+    write_tagged(&folder.join("second.mp3"), "Second", "Corrected", "Ann");
+    l.rescan(2).await;
+    let starred = l.call(alice, "getStarred2", "").await;
+    let albums = starred["starred2"]["album"].as_array().unwrap();
+    assert_eq!(albums.len(), 1);
+    assert_eq!(albums[0]["id"], corrected);
+    assert_eq!(albums[0]["name"], "Corrected", "Ann");
+    assert_eq!(albums[0]["starred"], since);
+    assert_eq!(albums[0]["userRating"], 4);
+    let other = l.call(bob, "getAlbum", &format!("id={corrected}")).await;
+    assert_eq!(other["album"]["userRating"], 5);
+    assert!(other["album"]["starred"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn correcting_an_artists_name_keeps_stars_and_ratings() {
+    let l = Library::start().await;
+    let Library { alice, artist, .. } = &l;
+    l.call(alice, "star", &format!("artistId={artist}")).await;
+    l.call(alice, "setRating", &format!("id={artist}&rating=4"))
+        .await;
+    let folder = l.setup.server.music_dir();
+    // While the artist still has a track, the star stays.
+    write_tagged(&folder.join("first.mp3"), "First", "Tests", "Anne");
+    l.rescan(2).await;
+    let starred = l.call(alice, "getStarred2", "").await;
+    assert_eq!(starred["starred2"]["artist"][0]["id"], *artist);
+    write_tagged(&folder.join("second.mp3"), "Second", "Tests", "Anne");
+    l.rescan(2).await;
+    let starred = l.call(alice, "getStarred2", "").await;
+    let artists = starred["starred2"]["artist"].as_array().unwrap();
+    assert_eq!(artists.len(), 1);
+    assert_eq!(artists[0]["name"], "Anne");
+    assert_eq!(artists[0]["userRating"], 4);
 }

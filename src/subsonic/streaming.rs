@@ -12,6 +12,7 @@ use axum::response::Response;
 use tower_http::services::ServeFile;
 
 use crate::AppState;
+use crate::access::{Access, explain};
 use crate::auth::rest::RestUser;
 use crate::db::library;
 
@@ -34,9 +35,14 @@ pub async fn original(
     .await?
     .ok_or_else(|| not_found("Song"))?;
     let path = Path::new(&track.folder).join(track.path);
-    if !tokio::fs::metadata(&path)
+    // Opened here to learn why it fails: ServeFile answers a missing permission with 404.
+    let file = tokio::fs::File::open(&path)
         .await
-        .map_err(file_error)?
+        .map_err(|error| file_error(&error, &path))?;
+    let metadata = file.metadata().await;
+    drop(file);
+    if !metadata
+        .map_err(|error| file_error(&error, &path))?
         .is_file()
     {
         return Err(not_found("Song"));
@@ -64,11 +70,11 @@ pub async fn original(
         *request.method_mut() = Method::HEAD;
     }
     *request.headers_mut() = parts.headers;
-    let mut response = ServeFile::new(path)
+    let mut response = ServeFile::new(&path)
         .ignore_multi_range_requests(true)
         .try_call(request)
         .await
-        .map_err(file_error)?
+        .map_err(|error| file_error(&error, &path))?
         .map(Body::new);
     if response.status() == StatusCode::NOT_FOUND {
         return Err(not_found("Song"));
@@ -92,13 +98,22 @@ pub async fn original(
     Ok(response)
 }
 
-fn file_error(error: io::Error) -> ApiError {
+fn file_error(error: &io::Error, path: &Path) -> ApiError {
     match error.kind() {
-        io::ErrorKind::NotFound
-        | io::ErrorKind::NotADirectory
-        | io::ErrorKind::PermissionDenied => not_found("Song"),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => not_found("Song"),
+        io::ErrorKind::PermissionDenied => {
+            tracing::error!(
+                "cannot play {}: {}",
+                path.display(),
+                explain(error, path, Access::Read)
+            );
+            ApiError::generic(
+                "The server has no permission to read this song. Its log tells the administrator \
+                 what to change.",
+            )
+        }
         _ => {
-            tracing::warn!("cannot open an original track: {error}");
+            tracing::warn!("cannot open {}: {error}", path.display());
             ApiError::generic("The server cannot open the song right now.")
         }
     }

@@ -108,6 +108,10 @@ impl Server {
         panic!("`{text}` is missing from the log:\n{}", self.log());
     }
 
+    pub fn dir(&self) -> Arc<TempDir> {
+        Arc::clone(&self.dir)
+    }
+
     pub fn music_dir(&self) -> std::path::PathBuf {
         self.dir.path().join("music")
     }

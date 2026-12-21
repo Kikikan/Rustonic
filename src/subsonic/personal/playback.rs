@@ -1,16 +1,22 @@
 use crate::AppState;
 use crate::auth::{now_millis, rest::RestUser};
-use crate::db::browse::{self, VISIBLE_TRACK};
 use crate::db::personal::{count_play, playback as db, track_duration};
-use rusqlite::types::Value as Sql;
 
 use super::super::error::ApiError;
 use super::super::items::{not_found, song};
 use super::super::params::Params;
 use super::super::response::{Element, envelope};
-use super::{required_number, snapshot, track_id, track_ids, validate_tracks, write};
+use super::{known_tracks, required_number, snapshot, track_id, track_ids, tracks_by_id, write};
 
 const STALE_GRACE_MS: i64 = 30 * 60 * 1000;
+
+fn player(user: &RestUser, params: &Params) -> db::Player {
+    db::Player {
+        user: user.id(),
+        key: user.key_id(),
+        name: params.get("c").unwrap_or_default().to_owned(),
+    }
+}
 
 pub async fn scrobble(
     state: &AppState,
@@ -37,18 +43,21 @@ pub async fn scrobble(
         ));
     }
     let submission = params.boolean("submission")?.unwrap_or(true);
-    let player = params.get("c").unwrap_or_default().to_owned();
-    let user = user.id();
+    let player = player(user, params);
     write(state, move |connection| {
-        if !validate_tracks(connection, &tracks)? {
+        let known = known_tracks(connection, &tracks)?;
+        if !known.contains(&true) {
             return Ok(Err(not_found("Song")));
         }
         let now = now_millis();
         let mut latest = None;
         for (index, track) in tracks.into_iter().enumerate() {
+            if !known[index] {
+                continue;
+            }
             let time = times.get(index).copied().unwrap_or(now).min(now);
             if submission {
-                count_play(connection, user, track, time / 1000)?;
+                count_play(connection, player.user, track, time / 1000)?;
             }
             if latest.is_none_or(|(last, _)| time >= last) {
                 latest = Some((time, track));
@@ -57,10 +66,9 @@ pub async fn scrobble(
         if let Some((time, track)) = latest {
             db::save(
                 connection,
-                user,
+                &player,
                 &db::Playing {
                     track,
-                    player,
                     updated: time,
                     position: 0,
                     state: "playing".to_owned(),
@@ -69,6 +77,7 @@ pub async fn scrobble(
                     timeline: false,
                     ignore_scrobble: !submission,
                 },
+                now,
             )?;
         }
         Ok(Ok(envelope(true)))
@@ -101,19 +110,19 @@ pub async fn report_playback(
         .filter(|&rate| rate.is_finite() && rate > 0.0)
         .ok_or_else(|| ApiError::generic("Invalid playback rate."))?;
     let ignore_scrobble = params.boolean("ignoreScrobble")?.unwrap_or(false);
-    let player = params.get("c").unwrap_or_default().to_owned();
-    let user = user.id();
+    let player = player(user, params);
     write(state, move |connection| {
         let Some(duration) = track_duration(connection, track)? else {
             return Ok(Err(not_found("Song")));
         };
         let now = now_millis();
-        let previous = db::get(connection, user)?
-            .filter(|entry| entry.timeline && entry.track == track && entry.player == player);
+        let previous =
+            db::get(connection, &player)?.filter(|entry| entry.timeline && entry.track == track);
         if playback_state != "starting"
             && previous
                 .as_ref()
-                .is_some_and(|entry| expired(entry, now, duration))
+                // Only a playing song has a planned end. A pause may last as long as it likes.
+                .is_some_and(|entry| entry.state == "playing" && expired(entry, now, duration))
         {
             // Keep the expired timestamp so retries cannot restart the old playback.
             return Ok(Ok(envelope(true)));
@@ -131,17 +140,16 @@ pub async fn report_playback(
             if previous.is_some() {
                 let threshold = (duration / 2).clamp(1, 240_000);
                 if !ignore && listened >= threshold {
-                    count_play(connection, user, track, now / 1000)?;
+                    count_play(connection, player.user, track, now / 1000)?;
                 }
-                db::clear(connection, user)?;
+                db::clear(connection, &player)?;
             }
         } else {
             db::save(
                 connection,
-                user,
+                &player,
                 &db::Playing {
                     track,
-                    player,
                     updated: now,
                     position: position.min(duration),
                     state: playback_state,
@@ -150,6 +158,7 @@ pub async fn report_playback(
                     timeline: true,
                     ignore_scrobble: ignore,
                 },
+                now,
             )?;
         }
         Ok(Ok(envelope(true)))
@@ -175,44 +184,47 @@ fn expired(playing: &db::Playing, now: i64, duration: i64) -> bool {
     now.saturating_sub(playing.updated) > until_end.saturating_add(STALE_GRACE_MS)
 }
 
+/// What every user plays. Stars and ratings of the songs are the caller's.
 pub async fn get_now_playing(state: &AppState, user: &RestUser) -> Result<Element, ApiError> {
-    let owner = user.id();
+    let caller = user.id();
     let now = now_millis();
-    let playing = snapshot(state, move |connection| {
-        let Some(playing) = db::get(connection, owner)? else {
-            return Ok(None);
-        };
-        let track = browse::tracks(
+    let (entries, tracks) = snapshot(state, move |connection| {
+        let entries = db::all(connection)?;
+        let tracks = tracks_by_id(
             connection,
-            owner,
-            &format!("WHERE {VISIBLE_TRACK} AND tracks.id = ?1"),
-            &[Sql::Integer(playing.track)],
-        )?
-        .pop();
-        Ok(track
-            .filter(|track| !expired(&playing, now, track.duration_ms))
-            .map(|track| (playing, track)))
+            caller,
+            entries.iter().map(|entry| entry.playing.track),
+        )?;
+        Ok((entries, tracks))
     })
     .await?;
-    let entries = playing
+    let elements = entries
         .into_iter()
-        .map(|(entry, track)| {
-            let position =
-                entry
-                    .position
-                    .saturating_add(estimated_advance(&entry, now, track.duration_ms));
-            song(&track)
-                .attribute("username", user.username())
-                .attribute("playerId", 1)
-                .attribute("playerName", entry.player)
-                .attribute(
-                    "minutesAgo",
-                    now.saturating_sub(entry.updated).max(0) / 60_000,
-                )
-                .optional("state", entry.timeline.then_some(entry.state))
-                .optional("positionMs", entry.timeline.then_some(position))
-                .optional("playbackRate", entry.timeline.then_some(entry.rate))
+        .filter_map(|entry| {
+            let playing = entry.playing;
+            let track = tracks.get(&playing.track)?;
+            if expired(&playing, now, track.duration_ms) {
+                return None;
+            }
+            let position = playing.position.saturating_add(estimated_advance(
+                &playing,
+                now,
+                track.duration_ms,
+            ));
+            Some(
+                song(track)
+                    .attribute("username", entry.username)
+                    .attribute("playerId", entry.id)
+                    .attribute("playerName", entry.player)
+                    .attribute(
+                        "minutesAgo",
+                        now.saturating_sub(playing.updated).max(0) / 60_000,
+                    )
+                    .optional("state", playing.timeline.then_some(playing.state))
+                    .optional("positionMs", playing.timeline.then_some(position))
+                    .optional("playbackRate", playing.timeline.then_some(playing.rate)),
+            )
         })
         .collect();
-    Ok(envelope(true).child("nowPlaying", Element::new().list("entry", entries)))
+    Ok(envelope(true).child("nowPlaying", Element::new().list("entry", elements)))
 }

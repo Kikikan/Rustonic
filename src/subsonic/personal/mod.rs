@@ -78,6 +78,17 @@ fn validate_tracks(connection: &Connection, tracks: &[i64]) -> rusqlite::Result<
     Ok(true)
 }
 
+/// Which of the tracks are still known, even if their files are missing right now. Apps send plays
+/// and queues later, when some of their songs may be gone, and the rest should still be saved.
+fn known_tracks(connection: &Connection, tracks: &[i64]) -> rusqlite::Result<Vec<bool>> {
+    let mut statement =
+        connection.prepare_cached("SELECT EXISTS (SELECT 1 FROM tracks WHERE id = ?1)")?;
+    tracks
+        .iter()
+        .map(|track| statement.query_row([track], |row| row.get(0)))
+        .collect()
+}
+
 fn required_number(params: &Params, name: &str) -> Result<i64, ApiError> {
     params.number(name)?.ok_or_else(|| ApiError::missing(name))
 }

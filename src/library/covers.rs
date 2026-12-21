@@ -12,6 +12,7 @@ use lofty::file::TaggedFileExt;
 use sha2::{Digest, Sha256};
 
 use super::tags::image_type;
+use crate::access::{Access, explain};
 
 /// The largest size an app can ask for. Larger requests get this size.
 pub const MAX_SIZE: u32 = 1200;
@@ -82,14 +83,17 @@ fn original(source: &Source) -> Result<Cover, CoverError> {
     Ok(Cover { data, mime_type })
 }
 
+fn unavailable(path: &Path, error: &io::Error) -> CoverError {
+    let problem = explain(error, path, Access::Read);
+    CoverError::Unavailable(format!("{}: {problem}", path.display()))
+}
+
 fn read_limited(path: &Path) -> Result<Vec<u8>, CoverError> {
-    let unavailable =
-        |error: io::Error| CoverError::Unavailable(format!("{}: {error}", path.display()));
-    let file = File::open(path).map_err(unavailable)?;
+    let file = File::open(path).map_err(|error| unavailable(path, &error))?;
     let mut data = Vec::new();
     file.take(MAX_FILE_SIZE + 1)
         .read_to_end(&mut data)
-        .map_err(unavailable)?;
+        .map_err(|error| unavailable(path, &error))?;
     if data.len() as u64 > MAX_FILE_SIZE {
         return Err(CoverError::TooLarge);
     }
@@ -98,6 +102,7 @@ fn read_limited(path: &Path) -> Result<Vec<u8>, CoverError> {
 
 /// The embedded picture with this hash, from the audio file's tags.
 fn embedded(path: &Path, hash: &[u8]) -> Result<Vec<u8>, CoverError> {
+    File::open(path).map_err(|error| unavailable(path, &error))?;
     let file = lofty::read_from_path(path)
         .map_err(|error| CoverError::Unavailable(format!("{}: {error}", path.display())))?;
     file.tags()
@@ -155,7 +160,11 @@ fn store(path: &Path, data: &[u8]) {
         .and_then(|()| fs::write(&temporary, data))
         .and_then(|()| fs::rename(&temporary, path));
     if let Err(error) = written {
-        tracing::warn!("cannot store a cover in the cache: {error}");
+        let folder = path.parent().unwrap_or(path);
+        tracing::warn!(
+            "cannot store a cover in the cache: {}",
+            explain(&error, folder, Access::Write)
+        );
         let _ = fs::remove_file(&temporary);
     }
 }

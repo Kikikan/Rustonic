@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::personal::Media;
 use crate::library::names::{fold, sort_name};
 use crate::library::tags::Image;
 
@@ -270,6 +271,19 @@ pub fn write_track(
     track: &TrackRecord,
     now: i64,
 ) -> rusqlite::Result<i64> {
+    let previous_album: Option<i64> = connection
+        .query_row("SELECT album_id FROM tracks WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    let old_artists = match id {
+        Some(id) => linked_artists(connection, "track_artists WHERE track_id", id)?,
+        None => Vec::new(),
+    };
+    let old_album_artists = match previous_album {
+        Some(album) => linked_artists(connection, "album_artists WHERE album_id", album)?,
+        None => Vec::new(),
+    };
     let album_id = upsert_album(connection, &track.album, now)?;
     let artwork_id = match &track.picture {
         Some(image) => Some(upsert_artwork(
@@ -362,7 +376,81 @@ pub fn write_track(
             params![id, genre, position],
         )?;
     }
+    if let Some(previous) = previous_album.filter(|&previous| previous != album_id) {
+        move_album_annotations(connection, previous, album_id)?;
+    }
+    let artists = linked_artists(connection, "track_artists WHERE track_id", id)?;
+    let album_artists = linked_artists(connection, "album_artists WHERE album_id", album_id)?;
+    move_artist_annotations(connection, &old_artists, &artists)?;
+    move_artist_annotations(connection, &old_album_artists, &album_artists)?;
     Ok(id)
+}
+
+/// The artists of a track or an album, in order.
+fn linked_artists(connection: &Connection, link: &str, id: i64) -> rusqlite::Result<Vec<i64>> {
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT artist_id FROM {link} = ?1 ORDER BY role, position"
+    ))?;
+    statement.query_map([id], |row| row.get(0))?.collect()
+}
+
+/// A corrected name is a new artist. Once the old one shows no more tracks, its stars and
+/// ratings follow to the artist that took its place in the tags. If the number of artists
+/// changed, it is unclear which one that is, and they stay.
+fn move_artist_annotations(
+    connection: &Connection,
+    old: &[i64],
+    new: &[i64],
+) -> rusqlite::Result<()> {
+    if old.len() != new.len() {
+        return Ok(());
+    }
+    for (&old, &new) in old.iter().zip(new) {
+        if old != new && !Media::Artist.visible(connection, old)? {
+            move_annotations(connection, Media::Artist, old, new)?;
+        }
+    }
+    Ok(())
+}
+
+/// Corrected tags can give an album a new row. Once the old one shows no more tracks, its stars
+/// and ratings follow the last track to the new one.
+fn move_album_annotations(connection: &Connection, old: i64, new: i64) -> rusqlite::Result<()> {
+    let still_shown: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tracks WHERE album_id = ?1 AND missing_since IS NULL)",
+        [old],
+        |row| row.get(0),
+    )?;
+    if still_shown {
+        return Ok(());
+    }
+    move_annotations(connection, Media::Album, old, new)
+}
+
+/// If both have one, the earlier star and the new item's rating win.
+fn move_annotations(
+    connection: &Connection,
+    media: Media,
+    old: i64,
+    new: i64,
+) -> rusqlite::Result<()> {
+    let subject = media.column();
+    connection.execute(
+        &format!(
+            "INSERT INTO annotations (user_id, {subject}, starred_at, rating)
+             SELECT user_id, ?2, starred_at, rating FROM annotations WHERE {subject} = ?1
+             ON CONFLICT ({subject}, user_id) DO UPDATE SET
+                 starred_at = coalesce(min(annotations.starred_at, excluded.starred_at),
+                     annotations.starred_at, excluded.starred_at),
+                 rating = coalesce(annotations.rating, excluded.rating)"
+        ),
+        [old, new],
+    )?;
+    connection.execute(
+        &format!("DELETE FROM annotations WHERE {subject} = ?1"),
+        [old],
+    )?;
+    Ok(())
 }
 
 /// Finds the album by its group key, and updates it from the track that was read last.

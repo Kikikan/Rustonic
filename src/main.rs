@@ -1,5 +1,6 @@
 //! Startup, router and graceful shutdown.
 
+mod access;
 mod auth;
 #[allow(
     dead_code,
@@ -32,6 +33,7 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tracing_subscriber::EnvFilter;
 
+use crate::access::{Access, explain};
 use crate::auth::Oidc;
 use crate::auth::rest::FailureLimit;
 use crate::config::Config;
@@ -132,15 +134,21 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
     prepare_directory("cache_dir", &config.cache_dir)?;
     for folder in &config.music_folders {
         // Not an error: the disk may be mounted later.
-        if !folder.path.is_dir() {
-            tracing::warn!(
-                "music folder `{}` is not available at {}",
-                folder.name,
-                folder.path.display()
-            );
+        if let Err(error) = fs::read_dir(&folder.path) {
+            let problem = explain(&error, &folder.path, Access::Read);
+            if access::is_denied(&error) {
+                tracing::error!("music folder `{}`: {problem}", folder.name);
+            } else {
+                tracing::warn!(
+                    "music folder `{}` is not available at {}: {problem}",
+                    folder.name,
+                    folder.path.display()
+                );
+            }
         }
     }
 
+    check_database_files(&config.data_dir)?;
     let db = Db::open(&config.data_dir.join("rustonic.db"))?;
     let listener = TcpListener::bind(config.listen)
         .await
@@ -242,10 +250,30 @@ fn prepare_directory(setting: &str, path: &Path) -> Result<(), String> {
         .and_then(|()| fs::remove_file(&probe))
         .map_err(|error| {
             format!(
-                "setting `{setting}`: cannot write to {}: {error}",
-                path.display()
+                "setting `{setting}`: cannot write to {}: {}",
+                path.display(),
+                explain(&error, path, Access::Write)
             )
         })
+}
+
+/// SQLite does not say why it cannot open a file. After a change of the container's user, the
+/// folder may be writable while the files in it still belong to the old one.
+fn check_database_files(data_dir: &Path) -> Result<(), String> {
+    for name in ["rustonic.db", "rustonic.db-wal", "rustonic.db-shm"] {
+        let path = data_dir.join(name);
+        match fs::OpenOptions::new().read(true).write(true).open(&path) {
+            Err(error) if access::is_denied(&error) => {
+                return Err(format!(
+                    "cannot open the database file {}: {}",
+                    path.display(),
+                    explain(&error, &path, Access::Write)
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

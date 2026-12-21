@@ -10,8 +10,8 @@ mod walk;
 
 pub use scan::Folder;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -36,6 +36,8 @@ pub struct Library {
     scanning: AtomicBool,
     /// Files looked at in the running scan, or tracks in the library between scans.
     count: AtomicU64,
+    /// Missing permissions that the last scan found, for the administrator page.
+    denied: Mutex<Option<String>>,
     requested: Notify,
     stop: AtomicBool,
 }
@@ -71,6 +73,7 @@ impl Library {
             watch: config.scan.watch,
             scanning: AtomicBool::new(false),
             count: AtomicU64::new(count),
+            denied: Mutex::default(),
             requested: Notify::new(),
             stop: AtomicBool::new(false),
         }))
@@ -86,6 +89,14 @@ impl Library {
             self.scanning.load(Ordering::Relaxed),
             self.count.load(Ordering::Relaxed),
         )
+    }
+
+    /// What the last scan could not read because of missing permissions.
+    pub fn denied(&self) -> Option<String> {
+        self.denied
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Starts a scan soon, unless one is running.
@@ -142,6 +153,11 @@ impl Library {
         match result {
             Ok(Ok((report, total))) => {
                 self.count.store(total, Ordering::Relaxed);
+                let denied = report.denied.summary();
+                if let Some(problem) = &denied {
+                    tracing::error!("{problem}");
+                }
+                *self.denied.lock().unwrap_or_else(PoisonError::into_inner) = denied;
                 if report.interrupted {
                     tracing::info!("scan stopped early");
                 } else {

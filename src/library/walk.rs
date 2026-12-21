@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use super::tags::audio_type;
+use crate::access::Denied;
 
 /// Names of cover images, best first. Other images in the folder come after these.
 const COVER_NAMES: &[&str] = &["cover", "folder", "front", "album"];
@@ -21,6 +22,8 @@ pub struct Listing {
     pub files: Vec<FileInfo>,
     /// Folders that could not be read. What was known below them stays as it was.
     pub unreadable: Vec<String>,
+    /// What could not be read because of missing permissions.
+    pub denied: Denied,
 }
 
 #[derive(Debug)]
@@ -57,7 +60,9 @@ pub fn walk(root: &Path, stop: &AtomicBool) -> io::Result<Listing> {
         let entries = match fs::read_dir(&absolute) {
             Ok(entries) => entries,
             Err(error) => {
-                tracing::warn!("cannot read the folder {}: {error}", absolute.display());
+                if !listing.denied.note(&error, &absolute) {
+                    tracing::warn!("cannot read the folder {}: {error}", absolute.display());
+                }
                 listing.unreadable.push(relative);
                 continue;
             }
@@ -89,8 +94,17 @@ pub fn walk(root: &Path, stop: &AtomicBool) -> io::Result<Listing> {
                 continue;
             }
             // Links to files are followed.
-            let Ok(metadata) = fs::metadata(entry.path()) else {
-                continue;
+            let metadata = match fs::metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    // The folder may be listed but not entered. Its files are not gone.
+                    if listing.denied.note(&error, &entry.path())
+                        && listing.unreadable.last() != Some(&relative)
+                    {
+                        listing.unreadable.push(relative.clone());
+                    }
+                    continue;
+                }
             };
             if !metadata.is_file() {
                 continue;

@@ -863,3 +863,80 @@ async fn first_put_without_active_does_not_turn_a_local_disable_into_a_provider_
     );
     assert_eq!(app.json("ping", &key).await["status"], "ok");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn admins_can_restore_users_once_scim_is_off() {
+    let p = Provisioner::start(Options::default()).await;
+    let mut admin = p.setup.sign_in("boss-subject", "boss", &[ADMINS]).await;
+    let mut ids = Vec::new();
+    let mut keys = Vec::new();
+    for name in ["disabled", "deleted"] {
+        let created = p
+            .json(Method::POST, "/Users", Some(user(name, name, true)), 201)
+            .await;
+        let mut browser = p.setup.sign_in(name, name, &[]).await;
+        keys.push(format!(
+            "apiKey={}",
+            create_key(&mut browser, "phone").await
+        ));
+        let path = resource("Users", &created);
+        if name == "disabled" {
+            p.json(Method::PUT, &path, Some(user(name, name, false)), 200)
+                .await;
+        } else {
+            p.delete(&path).await;
+        }
+        let id = created["id"].as_str().unwrap();
+        ids.push(id.strip_prefix("u-").unwrap().to_owned());
+    }
+    let enable = |id: &str| format!("/admin/users/{id}/enable");
+    // While SCIM is on, only the provider can undo what it did.
+    let page = admin.get("/admin").await.body;
+    assert!(!page.contains(&enable(&ids[0])));
+    assert!(!page.contains("Deleted by the provider"));
+    assert_eq!(admin.post(&enable(&ids[0])).await.status, 303);
+    assert_eq!(admin.post(&enable(&ids[1])).await.status, 404);
+    App::new(&p.setup).assert_error("ping", &keys[0], 44).await;
+
+    let setup = p.setup.restart_without_scim();
+    let app = App::new(&setup);
+    let mut admin = setup.sign_in("boss-subject", "boss", &[ADMINS]).await;
+    // Turning SCIM off alone lets nobody back in.
+    app.assert_error("ping", &keys[0], 44).await;
+    let page = admin.get("/admin").await.body;
+    assert!(page.contains("Deleted by the provider"));
+    for id in &ids {
+        assert!(page.contains(&enable(id)));
+        assert_eq!(admin.post(&enable(id)).await.status, 303);
+    }
+    let page = admin.get("/admin").await.body;
+    assert!(!page.contains("Deleted by the provider"));
+    assert_eq!(app.json("ping", &keys[0]).await["status"], "ok");
+    // A deletion revoked the keys for good, but the user can sign in again.
+    app.assert_error("ping", &keys[1], 44).await;
+    setup.sign_in("deleted", "deleted", &[]).await;
+
+    // An administrator can still disable and enable them.
+    let disable = format!("/admin/users/{}/disable", ids[0]);
+    assert_eq!(admin.post(&disable).await.status, 303);
+    app.assert_error("ping", &keys[0], 44).await;
+    assert_eq!(admin.post(&enable(&ids[0])).await.status, 303);
+    assert_eq!(app.json("ping", &keys[0]).await["status"], "ok");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn display_names_come_from_scim_while_it_is_on() {
+    let p = Provisioner::start(Options::default()).await;
+    p.json(Method::POST, "/Users", Some(user("sub", "ann", true)), 201)
+        .await;
+    let mut ann = p.setup.sign_in("sub", "ann", &[]).await;
+    assert!(ann.account().await.unwrap().contains("ann Fixture"));
+    // Without a SCIM profile, the name still comes from the sign-in.
+    p.setup.sign_in("local", "old", &[]).await;
+    let mut local = p.setup.sign_in("local", "newer", &[]).await;
+    assert!(local.account().await.unwrap().contains("newer"));
+
+    let setup = p.setup.restart_without_scim();
+    let mut ann = setup.sign_in("sub", "ann", &[]).await;
+    assert!(!ann.account().await.unwrap().contains("ann Fixture"));
+}

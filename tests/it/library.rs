@@ -11,12 +11,19 @@ use crate::sign_in::{ADMINS, Setup};
 
 /// Writes a short tagged MP3 with ffmpeg.
 pub fn write_mp3(path: &Path, title: &str) {
+    write_tagged(path, title, "Tests", "Ann");
+}
+
+pub fn write_tagged(path: &Path, title: &str, album: &str, artist: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let output = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1"])
         .args(["-c:a", "libmp3lame", "-metadata"])
         .arg(format!("title={title}"))
-        .args(["-metadata", "artist=Ann", "-metadata", "album=Tests"])
+        .arg("-metadata")
+        .arg(format!("artist={artist}"))
+        .arg("-metadata")
+        .arg(format!("album={album}"))
         .arg(path)
         .output()
         .expect("ffmpeg must be installed to run the tests");

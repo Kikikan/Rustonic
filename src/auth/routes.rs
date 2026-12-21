@@ -177,6 +177,7 @@ async fn callback(
         subject: identity.subject,
         username: identity.username,
         is_admin,
+        scim: state.config.scim.is_some(),
     };
     let signed_in = state
         .db

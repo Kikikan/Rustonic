@@ -13,6 +13,8 @@ use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer};
 use toml::{Table, Value};
 
+use crate::access::{Access, explain};
+
 const ENV_PREFIX: &str = "RUSTONIC_";
 
 /// How the text of an environment variable becomes a TOML value.
@@ -327,8 +329,9 @@ fn read_table(
 ) -> Result<Table, ConfigError> {
     let text = fs::read_to_string(path).map_err(|error| {
         ConfigError(format!(
-            "cannot read the configuration file {}: {error}",
-            path.display()
+            "cannot read the configuration file {}: {}",
+            path.display(),
+            explain(&error, path, Access::Read)
         ))
     })?;
     let mut table: Table = text.parse().map_err(|error| {
@@ -402,8 +405,13 @@ fn deserialize<T: DeserializeOwned>(table: Table) -> Result<T, ConfigError> {
 }
 
 fn read_secret(setting: &str, path: &Path) -> Result<Secret, ConfigError> {
-    let text = fs::read_to_string(path)
-        .map_err(|error| invalid(setting, format!("cannot read {}: {error}", path.display())))?;
+    let text = fs::read_to_string(path).map_err(|error| {
+        let problem = explain(&error, path, Access::Read);
+        invalid(
+            setting,
+            format!("cannot read {}: {problem}", path.display()),
+        )
+    })?;
     let secret = text.trim_end_matches(['\r', '\n']);
     if secret.is_empty() {
         return Err(invalid(setting, format!("{} is empty", path.display())));

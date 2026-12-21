@@ -5,6 +5,9 @@
 <p><a href="/account">Back to account</a></p>
 
 <h2>Library scan</h2>
+{% if let Some(problem) = denied %}
+<p class="notice"><strong>The last scan had a problem:</strong> {{ problem }}</p>
+{% endif %}
 {% if scanning %}
 <p>Scan in progress. {{ count }} files checked so far.</p>
 {% else %}

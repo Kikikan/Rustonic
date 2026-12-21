@@ -7,7 +7,7 @@ use super::super::error::ApiError;
 use super::super::items::{self, TRACK, not_found};
 use super::super::params::Params;
 use super::super::response::{Element, envelope};
-use super::{required_number, snapshot, track_id, track_ids, tracks_by_id, validate_tracks, write};
+use super::{known_tracks, required_number, snapshot, track_id, track_ids, tracks_by_id, write};
 
 pub async fn save_queue(
     state: &AppState,
@@ -42,7 +42,7 @@ pub async fn save_queue(
         )
     };
     let position = params.number("position")?.unwrap_or(0);
-    let queue = SavedQueue {
+    let mut queue = SavedQueue {
         current,
         position: if current.is_some() { position } else { 0 },
         changed_at: now(),
@@ -50,10 +50,26 @@ pub async fn save_queue(
     };
     let user = user.id();
     write(state, move |connection| {
-        if !validate_tracks(connection, &tracks)? {
+        let known = known_tracks(connection, &tracks)?;
+        if !tracks.is_empty() && !known.contains(&true) {
             return Ok(Err(not_found("Song")));
         }
-        db::save(connection, user, &queue, &tracks)?;
+        let mut kept = Vec::with_capacity(tracks.len());
+        let mut current = None;
+        for (index, (track, known)) in (0_i64..).zip(tracks.into_iter().zip(known)) {
+            if known {
+                if queue.current == Some(index) {
+                    current = i64::try_from(kept.len()).ok();
+                }
+                kept.push(track);
+            }
+        }
+        // Without its current song, the queue starts from the top.
+        if current.is_none() {
+            queue.position = 0;
+        }
+        queue.current = current;
+        db::save(connection, user, &queue, &kept)?;
         Ok(Ok(envelope(true)))
     })
     .await
