@@ -48,7 +48,7 @@ fn matches(column: &str, words: &[String], first: usize) -> String {
 }
 
 /// Artists with a shown track or album, in the music folder `?1` or in any.
-const ARTIST_VISIBLE: &str = "(EXISTS (SELECT 1 FROM track_artists
+pub const ARTIST_VISIBLE: &str = "(EXISTS (SELECT 1 FROM track_artists
         JOIN tracks ON tracks.id = track_artists.track_id
         WHERE track_artists.artist_id = artists.id AND tracks.missing_since IS NULL
             AND (?1 IS NULL OR tracks.folder_id = ?1))
@@ -96,6 +96,7 @@ pub enum Version {
 
 pub async fn search(
     state: &AppState,
+    user: i64,
     params: &Params,
     version: Version,
 ) -> Result<Element, ApiError> {
@@ -105,6 +106,7 @@ pub async fn search(
     let (artists, albums, songs) = read(state, move |connection| {
         let artists = browse::artists(
             connection,
+            user,
             &format!(
                 "WHERE {ARTIST_VISIBLE} AND {} ORDER BY artists.sort_name, artists.id
                  LIMIT ?2 OFFSET ?3",
@@ -114,6 +116,7 @@ pub async fn search(
         )?;
         let albums = browse::albums(
             connection,
+            user,
             &format!(
                 "WHERE albums.song_count > 0 AND {} AND {}
                  ORDER BY albums.sort_name, albums.id LIMIT ?2 OFFSET ?3",
@@ -124,6 +127,7 @@ pub async fn search(
         )?;
         let songs = browse::tracks(
             connection,
+            user,
             &format!(
                 "WHERE {VISIBLE_TRACK} AND (?1 IS NULL OR tracks.folder_id = ?1) AND {}
                  ORDER BY tracks.sort_title, tracks.id LIMIT ?2 OFFSET ?3",
@@ -154,7 +158,7 @@ pub async fn search(
 }
 
 /// The first `search`: songs only, with every given field as more words to match.
-pub async fn search_old(state: &AppState, params: &Params) -> Result<Element, ApiError> {
+pub async fn search_old(state: &AppState, user: i64, params: &Params) -> Result<Element, ApiError> {
     let text: Vec<&str> = ["any", "artist", "album", "title"]
         .iter()
         .filter_map(|name| params.get(name))
@@ -179,6 +183,7 @@ pub async fn search_old(state: &AppState, params: &Params) -> Result<Element, Ap
         )?;
         let songs = browse::tracks(
             connection,
+            user,
             &format!("{condition} ORDER BY tracks.sort_title, tracks.id LIMIT ?2 OFFSET ?3"),
             &values,
         )?;

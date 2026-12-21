@@ -17,6 +17,7 @@ const NAMESPACE: &str = "http://subsonic.org/restapi";
 pub enum Value {
     Text(String),
     Integer(i64),
+    Decimal(f64),
     Bool(bool),
 }
 
@@ -41,6 +42,12 @@ impl From<i64> for Value {
 impl From<bool> for Value {
     fn from(value: bool) -> Self {
         Self::Bool(value)
+    }
+}
+
+impl From<f64> for Value {
+    fn from(value: f64) -> Self {
+        Self::Decimal(value)
     }
 }
 
@@ -169,6 +176,7 @@ impl Serialize for Value {
         match self {
             Self::Text(text) => serializer.serialize_str(text),
             Self::Integer(number) => serializer.serialize_i64(*number),
+            Self::Decimal(number) => serializer.serialize_f64(*number),
             Self::Bool(value) => serializer.serialize_bool(*value),
         }
     }
@@ -249,6 +257,7 @@ fn xml_text(value: &Value) -> String {
     match value {
         Value::Text(text) => text.clone(),
         Value::Integer(number) => number.to_string(),
+        Value::Decimal(number) => number.to_string(),
         Value::Bool(value) => value.to_string(),
     }
 }

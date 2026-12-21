@@ -6,6 +6,7 @@ mod items;
 mod lists;
 pub mod media;
 mod params;
+mod personal;
 mod response;
 mod scanning;
 mod search;
@@ -31,11 +32,17 @@ use crate::auth::rest::{self, FAILURE_WINDOW, Refusal, RestUser};
 
 use response::{Element, Format, render};
 
-/// Form bodies only carry parameters, so they stay small.
-const MAX_FORM_SIZE: usize = 64 * 1024;
+/// Bound the request while allowing large playlists and queues of repeated IDs.
+const MAX_FORM_SIZE: usize = 1024 * 1024;
 
 /// Extensions whose tests pass, with their versions.
-const EXTENSIONS: &[(&str, &[i64])] = &[("apiKeyAuthentication", &[1]), ("formPost", &[1])];
+const EXTENSIONS: &[(&str, &[i64])] = &[
+    ("apiKeyAuthentication", &[1]),
+    ("formPost", &[1]),
+    ("indexBasedQueue", &[1]),
+    ("playbackReport", &[1]),
+    ("topSongsByArtistId", &[1]),
+];
 
 /// The identity provider owns the accounts.
 const ACCOUNT_METHODS: &[&str] = &["createUser", "updateUser", "deleteUser", "changePassword"];
@@ -118,20 +125,46 @@ async fn call(
         "startScan" => scanning::start_scan(state, user),
         "getScanStatus" => Ok(scanning::get_scan_status(state)),
         "getMusicFolders" => Ok(browse::get_music_folders(state)),
-        "getIndexes" => browse::get_indexes(state, params).await,
-        "getMusicDirectory" => browse::get_music_directory(state, params).await,
+        "getIndexes" => browse::get_indexes(state, user.id(), params).await,
+        "getMusicDirectory" => browse::get_music_directory(state, user.id(), params).await,
         "getGenres" => browse::get_genres(state).await,
-        "getArtists" => browse::get_artists(state, params).await,
-        "getArtist" => browse::get_artist(state, params).await,
-        "getAlbum" => browse::get_album(state, params).await,
-        "getSong" => browse::get_song(state, params).await,
-        "getAlbumList" => lists::get_album_list(state, params, lists::Kind::Folders).await,
-        "getAlbumList2" => lists::get_album_list(state, params, lists::Kind::Tags).await,
-        "getRandomSongs" => lists::get_random_songs(state, params).await,
-        "getSongsByGenre" => lists::get_songs_by_genre(state, params).await,
-        "search" => search::search_old(state, params).await,
-        "search2" => search::search(state, params, search::Version::Two).await,
-        "search3" => search::search(state, params, search::Version::Three).await,
+        "getArtists" => browse::get_artists(state, user.id(), params).await,
+        "getArtist" => browse::get_artist(state, user.id(), params).await,
+        "getAlbum" => browse::get_album(state, user.id(), params).await,
+        "getSong" => browse::get_song(state, user.id(), params).await,
+        "getAlbumList" => {
+            lists::get_album_list(state, user.id(), params, lists::Kind::Folders).await
+        }
+        "getAlbumList2" => lists::get_album_list(state, user.id(), params, lists::Kind::Tags).await,
+        "getRandomSongs" => lists::get_random_songs(state, user.id(), params).await,
+        "getSongsByGenre" => lists::get_songs_by_genre(state, user.id(), params).await,
+        "search" => search::search_old(state, user.id(), params).await,
+        "search2" => search::search(state, user.id(), params, search::Version::Two).await,
+        "search3" => search::search(state, user.id(), params, search::Version::Three).await,
+        "star" | "unstar" => personal::star(state, user, params, method == "star").await,
+        "setRating" => personal::set_rating(state, user, params).await,
+        "getStarred" | "getStarred2" => {
+            personal::get_starred(state, user, params, method == "getStarred2").await
+        }
+        "scrobble" => personal::scrobble(state, user, params).await,
+        "reportPlayback" => personal::report_playback(state, user, params).await,
+        "getNowPlaying" => personal::get_now_playing(state, user).await,
+        "getTopSongs" => personal::get_top_songs(state, user, params).await,
+        "getPlaylists" => personal::get_playlists(state, user, params).await,
+        "getPlaylist" => personal::get_playlist(state, user, params).await,
+        "createPlaylist" => personal::create_playlist(state, user, params).await,
+        "updatePlaylist" => personal::update_playlist(state, user, params).await,
+        "deletePlaylist" => personal::delete_playlist(state, user, params).await,
+        "getPlayQueue" | "getPlayQueueByIndex" => {
+            personal::get_queue(state, user, method == "getPlayQueueByIndex").await
+        }
+        "savePlayQueue" | "savePlayQueueByIndex" => {
+            personal::save_queue(state, user, params, method == "savePlayQueueByIndex").await
+        }
+        "getBookmarks" => personal::get_bookmarks(state, user).await,
+        "createBookmark" | "deleteBookmark" => {
+            personal::bookmark(state, user, params, method == "createBookmark").await
+        }
         _ if ACCOUNT_METHODS.contains(&method) => Err(ApiError::not_allowed(
             "Accounts are managed by the identity provider.",
         )

@@ -10,7 +10,7 @@ use crate::api::{App, create_key};
 use crate::sign_in::{ADMINS, Setup};
 
 /// Writes a short tagged MP3 with ffmpeg.
-fn write_mp3(path: &Path, title: &str) {
+pub fn write_mp3(path: &Path, title: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let output = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1"])

@@ -38,3 +38,12 @@ pub fn now() -> i64 {
         .and_then(|elapsed| elapsed.as_secs().try_into().ok())
         .unwrap_or_default()
 }
+
+/// Unix time in milliseconds for playback reports and scrobbles.
+pub fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| elapsed.as_millis().try_into().ok())
+        .unwrap_or_default()
+}

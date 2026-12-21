@@ -25,6 +25,7 @@ pub enum Kind {
 
 pub async fn get_album_list(
     state: &AppState,
+    user: i64,
     params: &Params,
     kind: Kind,
 ) -> Result<Element, ApiError> {
@@ -63,10 +64,21 @@ pub async fn get_album_list(
             ));
             "albums.sort_name, albums.id".to_owned()
         }
-        // Play counts, ratings and stars come with milestone 7. Until then nothing qualifies.
-        "frequent" | "recent" | "highest" | "starred" => {
-            condition.push_str(" AND 0");
-            "albums.id".to_owned()
+        "frequent" => {
+            condition.push_str(" AND personal_plays > 0");
+            "personal_plays DESC, albums.id".to_owned()
+        }
+        "recent" => {
+            condition.push_str(" AND personal_played IS NOT NULL");
+            "personal_played DESC, albums.id".to_owned()
+        }
+        "highest" => {
+            condition.push_str(" AND personal.rating IS NOT NULL");
+            "personal.rating DESC, albums.id".to_owned()
+        }
+        "starred" => {
+            condition.push_str(" AND personal.starred_at IS NOT NULL");
+            "personal.starred_at DESC, albums.id".to_owned()
         }
         other => {
             return Err(ApiError::generic(format!(
@@ -77,6 +89,7 @@ pub async fn get_album_list(
     let albums = read(state, move |connection| {
         browse::albums(
             connection,
+            user,
             &format!("WHERE {condition} ORDER BY {order} LIMIT ?2 OFFSET ?3"),
             &values,
         )
@@ -98,7 +111,11 @@ fn required_number(params: &Params, name: &str) -> Result<i64, ApiError> {
     params.number(name)?.ok_or_else(|| ApiError::missing(name))
 }
 
-pub async fn get_random_songs(state: &AppState, params: &Params) -> Result<Element, ApiError> {
+pub async fn get_random_songs(
+    state: &AppState,
+    user: i64,
+    params: &Params,
+) -> Result<Element, ApiError> {
     let size = params.limited("size", 10, MAX_LIST)?;
     let folder = folder_value(music_folder(state, params)?);
     let genre = params.get("genre").filter(|genre| !genre.is_empty());
@@ -114,6 +131,7 @@ pub async fn get_random_songs(state: &AppState, params: &Params) -> Result<Eleme
     let songs = read(state, move |connection| {
         browse::tracks(
             connection,
+            user,
             &format!(
                 "WHERE {VISIBLE_TRACK} AND (?1 IS NULL OR tracks.folder_id = ?1)
                      AND (?3 IS NULL OR EXISTS (SELECT 1 FROM track_genres
@@ -133,7 +151,11 @@ pub async fn get_random_songs(state: &AppState, params: &Params) -> Result<Eleme
     ))
 }
 
-pub async fn get_songs_by_genre(state: &AppState, params: &Params) -> Result<Element, ApiError> {
+pub async fn get_songs_by_genre(
+    state: &AppState,
+    user: i64,
+    params: &Params,
+) -> Result<Element, ApiError> {
     let genre = params.required("genre")?.to_owned();
     let count = params.limited("count", 10, MAX_LIST)?;
     let offset = params.number("offset")?.unwrap_or(0);
@@ -148,6 +170,7 @@ pub async fn get_songs_by_genre(state: &AppState, params: &Params) -> Result<Ele
     let songs = read(state, move |connection| {
         browse::tracks(
             connection,
+            user,
             &format!(
                 "WHERE {VISIBLE_TRACK} AND (?1 IS NULL OR tracks.folder_id = ?1)
                      AND EXISTS (SELECT 1 FROM track_genres JOIN genres ON genres.id = genre_id

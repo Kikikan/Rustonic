@@ -7,6 +7,7 @@ mod api;
 mod browse;
 mod harness;
 mod library;
+mod personal;
 mod provider;
 mod schema;
 mod sign_in;

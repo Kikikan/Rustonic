@@ -57,15 +57,20 @@ impl Params {
         Ok(self.number(name)?.unwrap_or(default).min(max))
     }
 
-    #[allow(
-        dead_code,
-        reason = "first used by playlists in milestone 7; tested already"
-    )]
     pub fn all(&self, name: &str) -> impl Iterator<Item = &str> {
         self.0
             .iter()
             .filter(move |(key, _)| key == name)
             .map(|(_, value)| value.as_str())
+    }
+
+    pub fn boolean(&self, name: &str) -> Result<Option<bool>, ApiError> {
+        match self.get(name) {
+            None => Ok(None),
+            Some("true" | "1") => Ok(Some(true)),
+            Some("false" | "0") => Ok(Some(false)),
+            Some(_) => Err(ApiError::generic(format!("Invalid value for {name}."))),
+        }
     }
 }
 

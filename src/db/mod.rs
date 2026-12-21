@@ -3,6 +3,7 @@
 pub mod api_keys;
 pub mod browse;
 pub mod library;
+pub mod personal;
 pub mod sessions;
 pub mod users;
 
@@ -21,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0003_api_keys.sql"),
     include_str!("../../migrations/0004_library.sql"),
     include_str!("../../migrations/0005_browse.sql"),
+    include_str!("../../migrations/0006_personal.sql"),
 ];
 
 const MAX_READERS: usize = 4;

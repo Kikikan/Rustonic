@@ -15,6 +15,7 @@ pub struct ApiKey {
 /// The owner of a key that is not revoked.
 pub struct Owner {
     pub key_id: i64,
+    pub user_id: i64,
     pub username: String,
     pub is_admin: bool,
     /// The account is active, not deleted and not refused by the provider.
@@ -71,13 +72,14 @@ pub fn find_owner(connection: &Connection, key: &Hash) -> rusqlite::Result<Optio
         .query_row(
             "SELECT api_keys.id, username, is_admin,
                  active = 1 AND sign_in_refused = 0 AND deleted_at IS NULL,
-                 last_login_at, last_used_at
+                 last_login_at, last_used_at, users.id
              FROM api_keys JOIN users ON users.id = api_keys.user_id
              WHERE key_hash = ?1 AND revoked_at IS NULL",
             [key],
             |row| {
                 Ok(Owner {
                     key_id: row.get(0)?,
+                    user_id: row.get(6)?,
                     username: row.get(1)?,
                     is_admin: row.get(2)?,
                     allowed: row.get(3)?,

@@ -50,7 +50,7 @@ impl App {
         self.send(self.http.get(url)).await
     }
 
-    async fn post(&self, path: &str, query: &str, form: &str) -> Answer {
+    pub async fn post(&self, path: &str, query: &str, form: &str) -> Answer {
         let url = format!("http://{}/rest/{path}?{query}", self.address);
         let request = self
             .http
@@ -248,7 +248,16 @@ async fn extensions_are_listed_without_signing_in() {
             extension["name"].as_str().unwrap().to_owned()
         })
         .collect();
-    assert_eq!(names, ["apiKeyAuthentication", "formPost"]);
+    assert_eq!(
+        names,
+        [
+            "apiKeyAuthentication",
+            "formPost",
+            "indexBasedQueue",
+            "playbackReport",
+            "topSongsByArtistId"
+        ]
+    );
 
     let xml = app.get("getOpenSubsonicExtensions.view", "").await;
     assert!(xml.body.contains(

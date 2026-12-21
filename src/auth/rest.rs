@@ -25,11 +25,16 @@ const TRACKED_ADDRESSES: usize = 10_000;
 /// The user a music app signed in as.
 #[derive(Debug)]
 pub struct RestUser {
+    id: i64,
     username: String,
     is_admin: bool,
 }
 
 impl RestUser {
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
     pub fn username(&self) -> &str {
         &self.username
     }
@@ -102,6 +107,7 @@ pub async fn authenticate(
         }
     };
     Ok(RestUser {
+        id: owner.user_id,
         username: owner.username,
         is_admin: owner.is_admin,
     })

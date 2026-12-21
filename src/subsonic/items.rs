@@ -1,6 +1,7 @@
 //! IDs with a type prefix, and the elements that describe songs, albums, artists and folders.
 
 use crate::db::browse::{AlbumRow, ArtistRow, DirectoryRow, Named, TrackRow};
+use crate::db::personal::Annotation;
 use crate::library::names::display_sort_name;
 use crate::time::date_time;
 
@@ -58,7 +59,7 @@ pub fn not_found(what: &str) -> ApiError {
 }
 
 /// Whole seconds, rounded.
-fn seconds(milliseconds: i64) -> i64 {
+pub fn seconds(milliseconds: i64) -> i64 {
     (milliseconds + 500) / 1000
 }
 
@@ -82,7 +83,7 @@ fn genre_refs(genres: &[String]) -> Vec<Element> {
 
 /// A song, as `child`, `song` or `match`.
 pub fn song(track: &TrackRow) -> Element {
-    Element::new()
+    annotated(&track.annotation)
         .attribute("id", id(TRACK, track.id))
         .attribute("parent", id(DIRECTORY, track.directory_id))
         .attribute("isDir", false)
@@ -123,7 +124,7 @@ pub fn song(track: &TrackRow) -> Element {
 
 /// An album with tags, for `getAlbum`, `getArtist`, `getAlbumList2` and `search3`.
 pub fn album_id3(album: &AlbumRow) -> Element {
-    Element::new()
+    annotated(&album.annotation)
         .attribute("id", id(ALBUM, album.id))
         .attribute("name", album.name.as_str())
         .attribute("artist", album.artist_name.as_str())
@@ -147,7 +148,7 @@ pub fn album_id3(album: &AlbumRow) -> Element {
 
 /// An album as a folder, for `getAlbumList` and `search2`. `getMusicDirectory` opens it.
 pub fn album_child(album: &AlbumRow) -> Element {
-    Element::new()
+    annotated(&album.annotation)
         .attribute("id", id(ALBUM, album.id))
         .optional(
             "parent",
@@ -168,7 +169,7 @@ pub fn album_child(album: &AlbumRow) -> Element {
 
 /// An artist with tags, for `getArtists`, `getArtist` and `search3`.
 pub fn artist_id3(artist: &ArtistRow) -> Element {
-    Element::new()
+    annotated(&artist.annotation)
         .attribute("id", id(ARTIST, artist.id))
         .attribute("name", artist.name.as_str())
         .attribute("coverArt", id(ARTIST, artist.id))
@@ -179,9 +180,17 @@ pub fn artist_id3(artist: &ArtistRow) -> Element {
 
 /// An artist for the folder-based endpoints. `getMusicDirectory` opens it.
 pub fn artist(artist: &ArtistRow) -> Element {
-    Element::new()
+    annotated(&artist.annotation)
         .attribute("id", id(ARTIST, artist.id))
         .attribute("name", artist.name.as_str())
+}
+
+fn annotated(annotation: &Annotation) -> Element {
+    Element::new()
+        .optional("starred", annotation.starred_at.map(date_time))
+        .optional("userRating", annotation.rating)
+        .optional("playCount", annotation.play_count)
+        .optional("played", annotation.last_played.map(date_time))
 }
 
 /// A folder, as a `child` of another folder.

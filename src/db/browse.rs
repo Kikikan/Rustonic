@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::personal::{Annotation, Media};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
 
@@ -35,6 +36,7 @@ pub struct TrackRow {
     pub artists: Vec<Named>,
     pub album_artists: Vec<Named>,
     pub genres: Vec<String>,
+    pub annotation: Annotation,
 }
 
 pub struct AlbumRow {
@@ -51,6 +53,7 @@ pub struct AlbumRow {
     pub genre: Option<String>,
     pub artists: Vec<Named>,
     pub genres: Vec<String>,
+    pub annotation: Annotation,
 }
 
 pub struct ArtistRow {
@@ -58,6 +61,7 @@ pub struct ArtistRow {
     pub name: String,
     pub musicbrainz_id: Option<String>,
     pub album_count: i64,
+    pub annotation: Annotation,
 }
 
 pub struct DirectoryRow {
@@ -80,18 +84,25 @@ const TRACK_COLUMNS: &str = "SELECT tracks.id, tracks.directory_id, tracks.title
         tracks.bitrate, tracks.sample_rate, tracks.bit_depth, tracks.channels, tracks.suffix,
         tracks.content_type, tracks.size, tracks.path, tracks.created_at,
         tracks.musicbrainz_id,
-        coalesce(directories.artwork_id, tracks.artwork_id, albums.artwork_id)
+        coalesce(directories.artwork_id, tracks.artwork_id, albums.artwork_id),
+        personal.starred_at, personal.rating, nullif(personal.play_count, 0), personal.last_played
     FROM tracks JOIN albums ON albums.id = tracks.album_id
         JOIN directories ON directories.id = tracks.directory_id";
 
 const ALBUM_COLUMNS: &str = "SELECT albums.id, albums.name,
         albums.artist_name, albums.year, albums.compilation, albums.musicbrainz_id,
         albums.artwork_id, albums.created_at, albums.song_count, albums.duration_ms,
-        albums.genre
+        albums.genre, personal.starred_at, personal.rating,
+        (SELECT sum(p.play_count) FROM tracks AS t JOIN annotations AS p ON p.track_id = t.id
+         WHERE t.album_id = albums.id AND t.missing_since IS NULL
+            AND p.user_id = personal_user.id AND p.play_count > 0) AS personal_plays,
+        (SELECT max(p.last_played) FROM tracks AS t JOIN annotations AS p ON p.track_id = t.id
+         WHERE t.album_id = albums.id AND t.missing_since IS NULL
+            AND p.user_id = personal_user.id) AS personal_played
     FROM albums";
 
 const ARTIST_COLUMNS: &str = "SELECT artists.id, artists.name,
-        artists.musicbrainz_id, artists.album_count
+        artists.musicbrainz_id, artists.album_count, personal.starred_at, personal.rating, NULL, NULL
     FROM artists";
 
 /// Shown tracks, for `WHERE` clauses.
@@ -109,11 +120,13 @@ pub fn album_in_folder(n: usize) -> String {
 /// Tracks matching `rest`, a `WHERE` clause with ordering and limits.
 pub fn tracks(
     connection: &Connection,
+    user: i64,
     rest: &str,
     values: &[Value],
 ) -> rusqlite::Result<Vec<TrackRow>> {
-    let mut statement = connection.prepare_cached(&format!("{TRACK_COLUMNS} {rest}"))?;
-    let rows = statement.query_map(params_from_iter(values), track_row)?;
+    let query = personal_query(TRACK_COLUMNS, "tracks", Media::Track, rest, values.len());
+    let mut statement = connection.prepare_cached(&query)?;
+    let rows = statement.query_map(bound_values(values, &Value::Integer(user)), track_row)?;
     let mut tracks = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     if tracks.is_empty() {
         return Ok(tracks);
@@ -181,17 +194,20 @@ fn track_row(row: &Row<'_>) -> rusqlite::Result<TrackRow> {
         artists: Vec::new(),
         album_artists: Vec::new(),
         genres: Vec::new(),
+        annotation: Annotation::read(row, 22)?,
     })
 }
 
 /// Albums matching `rest`, a `WHERE` clause with ordering and limits.
 pub fn albums(
     connection: &Connection,
+    user: i64,
     rest: &str,
     values: &[Value],
 ) -> rusqlite::Result<Vec<AlbumRow>> {
-    let mut statement = connection.prepare_cached(&format!("{ALBUM_COLUMNS} {rest}"))?;
-    let rows = statement.query_map(params_from_iter(values), |row| {
+    let query = personal_query(ALBUM_COLUMNS, "albums", Media::Album, rest, values.len());
+    let mut statement = connection.prepare_cached(&query)?;
+    let rows = statement.query_map(bound_values(values, &Value::Integer(user)), |row| {
         Ok(AlbumRow {
             id: row.get(0)?,
             name: row.get(1)?,
@@ -206,6 +222,7 @@ pub fn albums(
             genre: row.get(10)?,
             artists: Vec::new(),
             genres: Vec::new(),
+            annotation: Annotation::read(row, 11)?,
         })
     })?;
     let mut albums = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -240,19 +257,44 @@ pub fn albums(
 /// Artists matching `rest`, a `WHERE` clause with ordering and limits.
 pub fn artists(
     connection: &Connection,
+    user: i64,
     rest: &str,
     values: &[Value],
 ) -> rusqlite::Result<Vec<ArtistRow>> {
-    let mut statement = connection.prepare_cached(&format!("{ARTIST_COLUMNS} {rest}"))?;
-    let rows = statement.query_map(params_from_iter(values), |row| {
+    let query = personal_query(ARTIST_COLUMNS, "artists", Media::Artist, rest, values.len());
+    let mut statement = connection.prepare_cached(&query)?;
+    let rows = statement.query_map(bound_values(values, &Value::Integer(user)), |row| {
         Ok(ArtistRow {
             id: row.get(0)?,
             name: row.get(1)?,
             musicbrainz_id: row.get(2)?,
             album_count: row.get(3)?,
+            annotation: Annotation::read(row, 4)?,
         })
     })?;
     rows.collect()
+}
+
+fn personal_query(
+    columns: &str,
+    table: &str,
+    media: Media,
+    rest: &str,
+    parameters: usize,
+) -> String {
+    let subject = media.column();
+    format!(
+        "WITH personal_user(id) AS (VALUES (?{}))
+         {columns} CROSS JOIN personal_user
+         LEFT JOIN annotations AS personal
+            ON personal.{subject} = {table}.id AND personal.user_id = personal_user.id
+         {rest}",
+        parameters + 1
+    )
+}
+
+fn bound_values<'a>(values: &'a [Value], user: &'a Value) -> impl rusqlite::Params + use<'a> {
+    params_from_iter(values.iter().chain(std::iter::once(user)))
 }
 
 /// Album artists of shown albums, in the music folder `?{folder}` or in any if it is null.
