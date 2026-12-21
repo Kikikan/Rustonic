@@ -12,6 +12,7 @@ mod scanning;
 mod search;
 mod streaming;
 mod system;
+mod transcoding;
 mod users;
 
 pub use error::ApiError;
@@ -20,7 +21,7 @@ pub use params::Params;
 use std::net::SocketAddr;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::header::{CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderMap, StatusCode};
@@ -42,6 +43,8 @@ const EXTENSIONS: &[(&str, &[i64])] = &[
     ("indexBasedQueue", &[1]),
     ("playbackReport", &[1]),
     ("topSongsByArtistId", &[1]),
+    ("transcodeOffset", &[1]),
+    ("transcoding", &[1]),
 ];
 
 /// The identity provider owns the accounts.
@@ -58,15 +61,23 @@ async fn handle(
     request: Request,
 ) -> Response {
     let (parts, body) = request.into_parts();
-    let form = match form_body(&parts.headers, body).await {
-        Ok(form) => form,
-        Err(error) => return render(&error.response(), &Format::Xml),
+    let method = method.strip_suffix(".view").unwrap_or(&method);
+    let (form, capabilities) = if method == "getTranscodeDecision" {
+        // The only method with a JSON body. Its parameters are in the query.
+        let bytes = to_bytes(body, MAX_FORM_SIZE).await.map_err(|_| too_large());
+        (Ok(None), bytes)
+    } else {
+        (form_body(&parts.headers, body).await, Ok(Bytes::new()))
+    };
+    let (form, capabilities) = match (form, capabilities) {
+        (Ok(form), Ok(capabilities)) => (form, capabilities),
+        (Err(error), _) | (_, Err(error)) => return render(&error.response(), &Format::Xml),
     };
     let params = Params::parse(parts.uri.query(), form.as_deref());
-    let method = method.strip_suffix(".view").unwrap_or(&method);
-    let original = matches!(method, "stream" | "download");
+    let media = matches!(method, "stream" | "download");
+    let transcoded = method == "getTranscodeStream";
     // The binary media endpoints specify XML for errors, independent of f.
-    let format = if original {
+    let format = if media || transcoded {
         Format::Xml
     } else {
         match format(&params) {
@@ -81,6 +92,14 @@ async fn handle(
     let client = rest::client_address(peer, &parts.headers, &state.config.trusted_proxies);
     let user = match rest::authenticate(&state, &params, client).await {
         Ok(user) => user,
+        Err(Refusal::Api(error)) if transcoded => {
+            let status = match streaming::http_status(&error) {
+                // The key is what is missing.
+                StatusCode::BAD_REQUEST => StatusCode::UNAUTHORIZED,
+                status => status,
+            };
+            return (status, error.message).into_response();
+        }
         Err(Refusal::Api(error)) => return render(&error.response(), &format),
         Err(Refusal::TooMany) => {
             let error = ApiError::generic(
@@ -91,10 +110,16 @@ async fn handle(
             return (StatusCode::TOO_MANY_REQUESTS, retry, response).into_response();
         }
     };
-    if original {
-        return streaming::original(&state, &user, &params, parts, method == "download")
-            .await
-            .unwrap_or_else(|error| render(&error.response(), &format));
+    if transcoded {
+        return streaming::transcode_stream(&state, &params, parts).await;
+    }
+    if media {
+        let result = if method == "download" {
+            streaming::download(&state, &params, parts).await
+        } else {
+            streaming::stream(&state, &params, parts).await
+        };
+        return result.unwrap_or_else(|error| render(&error.response(), &format));
     }
     if matches!(method, "getCoverArt" | "getAvatar") {
         let result = match method {
@@ -103,7 +128,11 @@ async fn handle(
         };
         return result.unwrap_or_else(|error| render(&error.response(), &format));
     }
-    let result = call(&state, method, &user, &params).await;
+    let result = if method == "getTranscodeDecision" {
+        transcoding::get_transcode_decision(&state, &params, &capabilities).await
+    } else {
+        call(&state, method, &user, &params).await
+    };
     match result {
         Ok(element) => render(&element, &format),
         Err(error) => render(&error.response(), &format),
@@ -190,8 +219,12 @@ async fn form_body(headers: &HeaderMap, body: Body) -> Result<Option<Vec<u8>>, A
     }
     let bytes = to_bytes(body, MAX_FORM_SIZE)
         .await
-        .map_err(|_| ApiError::generic("The form is too large."))?;
+        .map_err(|_| too_large())?;
     Ok(Some(bytes.to_vec()))
+}
+
+fn too_large() -> ApiError {
+    ApiError::generic("The request is too large.")
 }
 
 /// Reads `f`. Unknown formats get XML, like in other servers.

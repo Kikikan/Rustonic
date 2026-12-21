@@ -8,17 +8,27 @@ use super::personal::Media;
 use crate::library::names::{fold, sort_name};
 use crate::library::tags::Image;
 
-/// The disk location and media type of a track that is visible in the library.
+/// The disk location and audio properties of a track that is visible in the library.
 pub struct OriginalTrack {
     pub folder: String,
     pub path: String,
     pub content_type: String,
+    pub suffix: String,
+    pub duration_ms: i64,
+    pub bitrate: Option<i64>,
+    pub sample_rate: Option<i64>,
+    pub bit_depth: Option<i64>,
+    pub channels: Option<i64>,
+    /// These two change when the file's content does.
+    pub mtime: i64,
+    pub fingerprint: Vec<u8>,
 }
 
 pub fn original_track(connection: &Connection, id: i64) -> rusqlite::Result<Option<OriginalTrack>> {
     connection
         .query_row(
-            "SELECT music_folders.path, tracks.path, tracks.content_type
+            "SELECT music_folders.path, tracks.path, content_type, suffix, duration_ms, bitrate,
+                 sample_rate, bit_depth, channels, mtime, fingerprint
              FROM tracks JOIN music_folders ON music_folders.id = tracks.folder_id
              WHERE tracks.id = ?1 AND tracks.missing_since IS NULL",
             [id],
@@ -27,6 +37,14 @@ pub fn original_track(connection: &Connection, id: i64) -> rusqlite::Result<Opti
                     folder: row.get(0)?,
                     path: row.get(1)?,
                     content_type: row.get(2)?,
+                    suffix: row.get(3)?,
+                    duration_ms: row.get(4)?,
+                    bitrate: row.get(5)?,
+                    sample_rate: row.get(6)?,
+                    bit_depth: row.get(7)?,
+                    channels: row.get(8)?,
+                    mtime: row.get(9)?,
+                    fingerprint: row.get(10)?,
                 })
             },
         )

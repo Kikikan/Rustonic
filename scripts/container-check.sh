@@ -59,6 +59,16 @@ rest() {
     "$engine" exec "$name" wget -q -O - "http://127.0.0.1:4533/rest/$1&apiKey=$key"
 }
 
+# The ID of the song with this title.
+song() {
+    rest "search3?query=$1" | grep -o 'id="tr-[0-9]*"' | head -n 1 | cut -d '"' -f 2
+}
+
+# How many ffmpeg processes run, ended ones that nobody waited for included.
+ffmpegs() {
+    "$engine" exec "$name" sh -c 'cat /proc/[0-9]*/comm 2>/dev/null | grep -c "^ffmpeg$" || true'
+}
+
 # Waits until the log contains a text.
 logged() {
     for _ in $(seq 40); do
@@ -135,10 +145,11 @@ done
 stop "SIGTERM stops it when idle"
 "$engine" rm "$name" >/dev/null
 
-# A large song, one that the server may not read, and an API key, as there is no provider here.
+# A large song, a long one, one that the server may not read, and an API key, as there is no provider here.
 key=rustonic_container-check
 hash=$(printf %s "$key" | sha256sum | cut -d ' ' -f 1)
 as_root "$image" "ffmpeg -v error -f lavfi -i sine=duration=120:sample_rate=192000 /music/large.wav \
+    && ffmpeg -v error -f lavfi -i sine=duration=5400:sample_rate=8000 -c:a pcm_u8 /music/long.wav \
     && ffmpeg -v error -f lavfi -i sine=duration=1 /music/private.wav && chmod 600 /music/private.wav"
 as_root "$(sed -n 's/^FROM //p' Containerfile | tail -n 1)" "apk add --no-cache sqlite >/dev/null \
     && sqlite3 /data/rustonic.db \"
@@ -152,10 +163,34 @@ logged "cannot read /music/private.wav: PERMISSION DENIED.*user ${user%:*}.*user
     || fail "the log does not explain that a song may not be read"
 pass "a song without permissions is explained in the log"
 
+large=$(song large)
+long=$(song long)
+[ -n "$large" ] && [ -n "$long" ] || fail "the songs are not in the library"
+for conversion in mp3:0:120 mp3:100:20 opus:0:120 opus:100:20; do
+    IFS=: read -r format offset length <<< "$conversion"
+    file=/cache/converted.$format
+    "$engine" exec "$name" sh -c "wget -q -O $file \
+        'http://127.0.0.1:4533/rest/stream?id=$large&format=$format&timeOffset=$offset&apiKey=$key'"
+    codec=$("$engine" exec "$name" ffprobe -v error -show_entries stream=codec_name -of csv=p=0 "$file")
+    [ "$codec" = "$format" ] || fail "$conversion gave $codec"
+    # One second of this output has 16,000 bytes.
+    bytes=$("$engine" exec "$name" sh -c \
+        "ffmpeg -v error -i $file -ac 1 -ar 8000 -f s16le pipe:1 | wc -c")
+    [ $(((bytes + 8000) / 16000)) = "$length" ] || fail "$conversion has $bytes bytes of audio"
+done
+pass "MP3 and Opus play from the start and from an offset"
+
+"$engine" exec -d "$name" timeout 3 wget -q -O /dev/null \
+    "http://127.0.0.1:4533/rest/stream?id=$long&format=opus&apiKey=$key"
+sleep 1.5
+[ "$(ffmpegs)" = 1 ] || fail "ffmpeg does not run during a conversion"
+sleep 3.5
+[ "$(ffmpegs)" = 0 ] || fail "ffmpeg still runs after the client has gone"
+pass "disconnecting ends ffmpeg"
+
 # The client reads the start of the song and then nothing, so the stream stays open.
-rest "getSong?id=tr-1" | grep -q 'title="large"' || fail "the song is not in the library"
 "$engine" exec -d "$name" sh -c \
-    "(printf 'GET /rest/stream?id=tr-1&apiKey=$key HTTP/1.1\r\nHost: localhost\r\n\r\n'; sleep 60) \
+    "(printf 'GET /rest/stream?id=$large&apiKey=$key HTTP/1.1\r\nHost: localhost\r\n\r\n'; sleep 60) \
         | nc 127.0.0.1 4533 | (head -c 15 > /cache/answer; sleep 60)"
 sleep 1
 "$engine" exec "$name" grep -q "HTTP/1.1 200" /cache/answer || fail "the song is not streamed"
@@ -167,13 +202,18 @@ logged "closing connections that are still open" || fail "the stream was not ope
 as_root "$image" "chmod 644 /music/private.wav"
 start
 logged "scan finished" || fail "the library was not scanned"
-rest "getSong?id=tr-2" | grep -q 'title="private"' || fail "the song was not scanned again"
+private=$(song private)
+[ -n "$private" ] || fail "the song was not scanned again"
 pass "a song is found once its permissions are corrected"
 as_root "$image" "chmod 600 /music/private.wav"
-rest "stream?id=tr-2" | grep -q "no permission" || fail "the app is not told about the permission"
+rest "stream?id=$private" | grep -q "no permission" || fail "the app is not told about the permission"
 logged "cannot play /music/private.wav: PERMISSION DENIED" || fail "the log does not explain it"
 pass "playing a song without permissions is explained"
-stop "SIGTERM stops it after a scan"
+"$engine" exec -d "$name" wget -q -O /dev/null \
+    "http://127.0.0.1:4533/rest/stream?id=$long&format=opus&apiKey=$key"
+sleep 1
+[ "$(ffmpegs)" = 1 ] || fail "ffmpeg does not run during a conversion"
+stop "SIGTERM stops it in time during a conversion"
 
 "$engine" rm "$name" >/dev/null
 "$engine" volume rm "$name-cache" >/dev/null

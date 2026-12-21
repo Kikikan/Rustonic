@@ -40,4 +40,4 @@ admin_group = "music-admins"
 [transcoding]
 ffmpeg = "ffmpeg"
 max_jobs = 2
-cache_size = "2GB"
+cache_size = "500MB"

@@ -6,6 +6,7 @@ use std::path::Path;
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::id3::v2::Id3v2Tag;
+use lofty::mp4::{Mp4Codec, Mp4File};
 use lofty::mpeg::MpegFile;
 use lofty::picture::PictureType;
 use lofty::probe::Probe;
@@ -92,6 +93,46 @@ pub fn image_type(data: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// How a song is stored, in the names that OpenSubsonic uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Format {
+    pub container: &'static str,
+    pub codec: &'static str,
+}
+
+/// Looks into the file, because an extension such as `m4a` stands for several codecs.
+pub fn format(path: &Path) -> Result<Format, lofty::error::FileParseError> {
+    let probe = Probe::open(path)?.guess_file_type()?;
+    let (container, codec) = match probe.file_type() {
+        Some(FileType::Mpeg) => ("mp3", "mp3"),
+        Some(FileType::Flac) => ("flac", "flac"),
+        Some(FileType::Vorbis) => ("ogg", "vorbis"),
+        Some(FileType::Opus) => ("ogg", "opus"),
+        Some(FileType::Speex) => ("ogg", "speex"),
+        Some(FileType::Aac) => ("aac", "aac"),
+        Some(FileType::Wav) => ("wav", "pcm"),
+        Some(FileType::Aiff) => ("aiff", "pcm"),
+        Some(FileType::WavPack) => ("wv", "wv"),
+        Some(FileType::Ape) => ("ape", "ape"),
+        Some(FileType::Mpc) => ("mpc", "mpc"),
+        Some(FileType::Mp4) => {
+            let mut reader = probe.into_inner();
+            reader.rewind()?;
+            let file = Mp4File::read_from(&mut reader, ParseOptions::new())?;
+            let codec = match file.properties().codec() {
+                Some(Mp4Codec::AAC) => "aac",
+                Some(Mp4Codec::ALAC) => "alac",
+                Some(Mp4Codec::FLAC) => "flac",
+                Some(Mp4Codec::MP3) => "mp3",
+                _ => "unknown",
+            };
+            ("mp4", codec)
+        }
+        _ => ("unknown", "unknown"),
+    };
+    Ok(Format { container, codec })
 }
 
 /// Reads tags, properties and the embedded cover. The format comes from the content.

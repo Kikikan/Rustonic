@@ -92,7 +92,6 @@ impl Server {
         self.log.lock().unwrap().clone()
     }
 
-    #[cfg(target_os = "linux")]
     pub fn pid(&self) -> u32 {
         self.process.id()
     }

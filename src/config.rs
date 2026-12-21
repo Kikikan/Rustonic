@@ -172,7 +172,7 @@ impl Default for Transcoding {
         Self {
             ffmpeg: PathBuf::from("ffmpeg"),
             max_jobs: NonZeroUsize::MIN.saturating_add(1),
-            cache_size: 2_000_000_000,
+            cache_size: 500_000_000,
         }
     }
 }
@@ -595,7 +595,7 @@ mod tests {
         assert_eq!(config.public_url, "https://music.example.com");
         assert_eq!(config.oidc.client_secret.expose(), "s3cret");
         assert_eq!(config.scan.interval, Duration::from_secs(86_400));
-        assert_eq!(config.transcoding.cache_size, 2_000_000_000);
+        assert_eq!(config.transcoding.cache_size, 500_000_000);
         assert!(config.scim.is_none());
         assert_eq!(config.oidc.max_login_age, None);
     }

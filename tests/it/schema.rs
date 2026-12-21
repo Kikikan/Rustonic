@@ -42,15 +42,19 @@ fn validator(name: &str) -> Arc<Validator> {
 
 /// Panics with every problem if the whole JSON answer does not match its method's schema.
 pub fn check(method: &str, answer: &Value) {
-    let name = schema_name(method);
-    let validator = validator(&name);
+    check_part(&schema_name(method), answer);
+}
+
+/// The same for a part of an answer, for methods whose schema has no name of its own.
+pub fn check_part(name: &str, answer: &Value) {
+    let validator = validator(name);
     let problems: Vec<String> = validator
         .iter_errors(answer)
         .map(|error| format!("{} at {}", error, error.instance_path()))
         .collect();
     assert!(
         problems.is_empty(),
-        "{method} does not match {name}:\n{}\n{answer:#}",
+        "the answer does not match {name}:\n{}\n{answer:#}",
         problems.join("\n")
     );
 }

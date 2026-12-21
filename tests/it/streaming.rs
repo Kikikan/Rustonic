@@ -15,17 +15,22 @@ use crate::api::{App, create_key};
 use crate::library::wait_for;
 use crate::sign_in::{ADMINS, Setup};
 
-struct Audio {
-    setup: Setup,
-    client: Client,
-    key: String,
-    id: String,
-    path: PathBuf,
+pub struct Audio {
+    pub setup: Setup,
+    pub client: Client,
+    pub key: String,
+    pub id: String,
+    pub path: PathBuf,
 }
 
 impl Audio {
     async fn scan(source: &str) -> Self {
-        let setup = Setup::with(Default::default(), &[("RUSTONIC_SCAN__WATCH", "false")]).await;
+        Self::scan_with(source, &[]).await
+    }
+
+    pub async fn scan_with(source: &str, env: &[(&str, &str)]) -> Self {
+        let env = [&[("RUSTONIC_SCAN__WATCH", "false")], env].concat();
+        let setup = Setup::with(Default::default(), &env).await;
         let mut admin = setup.sign_in("1", "boss", &[ADMINS]).await;
         let mut listener = setup.sign_in("2", "listener", &[]).await;
         let admin_key = format!("apiKey={}", create_key(&mut admin, "scanner").await);
@@ -72,7 +77,7 @@ impl Audio {
         }
     }
 
-    fn url(&self, method: &str) -> String {
+    pub fn url(&self, method: &str) -> String {
         format!("http://{}/rest/{method}", self.setup.server.address)
     }
 
@@ -229,7 +234,7 @@ async fn media_errors_use_xml_and_require_a_key_and_visible_track() {
     assert_error(&audio, "download", &audio.query(), 70).await;
 }
 
-async fn assert_error(audio: &Audio, method: &str, query: &str, code: u16) {
+pub async fn assert_error(audio: &Audio, method: &str, query: &str, code: u16) {
     let response = audio
         .client
         .get(format!("{}?{query}", audio.url(method)))

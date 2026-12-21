@@ -2,10 +2,6 @@
 
 mod access;
 mod auth;
-#[allow(
-    dead_code,
-    reason = "some settings are first used by later milestones; remove this after transcoding"
-)]
 mod config;
 mod db;
 mod health;
@@ -13,6 +9,7 @@ mod library;
 mod scim;
 mod subsonic;
 mod time;
+mod transcode;
 mod web;
 
 use std::error::Error;
@@ -39,6 +36,7 @@ use crate::auth::rest::FailureLimit;
 use crate::config::Config;
 use crate::db::Db;
 use crate::library::Library;
+use crate::transcode::Transcoder;
 
 const DEFAULT_CONFIG: &str = "/config/config.toml";
 const USAGE: &str = "usage: rustonic [--config FILE] [healthcheck]";
@@ -58,6 +56,7 @@ struct AppState {
     library: Arc<Library>,
     /// Limits how many cover images are resized at once.
     resizes: Arc<tokio::sync::Semaphore>,
+    transcoder: Arc<Transcoder>,
 }
 
 impl FromRef<AppState> for Db {
@@ -154,6 +153,13 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
         .await
         .map_err(|error| format!("setting `listen`: cannot use {}: {error}", config.listen))?;
     let library = Library::open(db.clone(), &config)?;
+    let transcoder = Arc::new(Transcoder::open(&config).map_err(|error| {
+        format!(
+            "setting `cache_dir`: cannot use {}: {}",
+            config.cache_dir.display(),
+            explain(&error, &config.cache_dir, Access::Write)
+        )
+    })?);
     let scanner = library.start();
     let config = Arc::new(config);
     let state = AppState {
@@ -163,7 +169,9 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
         failures: Arc::default(),
         library: Arc::clone(&library),
         resizes: subsonic::media::resize_permits(),
+        transcoder: Arc::clone(&transcoder),
     };
+    tokio::spawn(async move { transcoder.check().await });
     tracing::info!("listening on {}", listener.local_addr()?);
 
     serve(listener, router(state), stop).await?;

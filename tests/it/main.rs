@@ -14,3 +14,4 @@ mod scim;
 mod sign_in;
 mod startup;
 mod streaming;
+mod transcoding;
