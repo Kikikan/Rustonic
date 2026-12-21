@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Administration{% endblock %}
+{% block content %}
+<h1>Administration</h1>
+<p><a href="/account">Back to account</a></p>
+
+<h2>Library scan</h2>
+{% if scanning %}
+<p>Scan in progress. {{ count }} files checked so far.</p>
+{% else %}
+<p>Scan idle. {{ count }} tracks in the library.</p>
+<form method="post" action="/admin/scan"><button>Start scan</button></form>
+{% endif %}
+
+<h2>SCIM provisioning</h2>
+{% if scim_enabled %}
+{% if let Some(last) = last_request %}
+<p>Last successful SCIM request <time datetime="{{ last }}">{{ last }}</time></p>
+{% else %}
+<p>No successful SCIM requests yet.</p>
+{% endif %}
+{% else %}
+<p>SCIM provisioning is off.</p>
+{% endif %}
+
+<h2>Users</h2>
+<table>
+<thead><tr><th>Username</th><th>Display name</th><th>Role</th><th>Status</th><th>Last sign-in</th><th>Access</th></tr></thead>
+<tbody>
+{% for account in users %}
+<tr>
+<td>{{ account.username }}</td>
+<td>{{ account.display_name }}</td>
+<td>{% if account.is_admin %}Administrator{% else %}User{% endif %}</td>
+<td>{{ account.status }}</td>
+<td>{% if let Some(last) = account.last_login %}<time datetime="{{ last }}">{{ last }}</time>{% else %}Never{% endif %}</td>
+<td>
+{% if account.can_disable %}
+<form method="post" action="/admin/users/{{ account.id }}/disable"><button>Disable</button></form>
+{% else if account.can_enable %}
+<form method="post" action="/admin/users/{{ account.id }}/enable"><button>Re-enable</button></form>
+{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endblock %}

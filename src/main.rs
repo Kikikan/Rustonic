@@ -9,6 +9,7 @@ mod config;
 mod db;
 mod health;
 mod library;
+mod scim;
 mod subsonic;
 mod time;
 mod web;
@@ -179,6 +180,7 @@ fn router(state: AppState) -> Router {
         .route("/health", get(health::health))
         .merge(subsonic::router())
         .merge(web::router(&state))
+        .merge(scim::router(&state))
         .with_state(state)
 }
 

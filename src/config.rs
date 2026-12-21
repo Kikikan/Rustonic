@@ -248,6 +248,17 @@ impl Config {
             read_secret("oidc.client_secret_file", &config.oidc.client_secret_file)?;
         if let Some(scim) = &mut config.scim {
             scim.token = read_secret("scim.token_file", &scim.token_file)?;
+            let token = scim.token.expose().trim_end_matches('=');
+            if token.is_empty()
+                || !token
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/".contains(&byte))
+            {
+                return Err(invalid(
+                    "scim.token_file",
+                    "the file must contain one bearer token",
+                ));
+            }
         }
         Ok(config)
     }

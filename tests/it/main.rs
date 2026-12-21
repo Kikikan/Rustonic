@@ -10,6 +10,7 @@ mod library;
 mod personal;
 mod provider;
 mod schema;
+mod scim;
 mod sign_in;
 mod startup;
 mod streaming;

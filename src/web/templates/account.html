@@ -8,6 +8,7 @@
 <dt>Role</dt>
 <dd>{% if user.is_admin %}Administrator{% else %}User{% endif %}</dd>
 </dl>
+{% if user.is_admin %}<p><a href="/admin">Administration</a></p>{% endif %}
 
 <h2>Music apps</h2>
 <p>Each music app signs in with its own API key. Revoke a key when you stop using the app.</p>

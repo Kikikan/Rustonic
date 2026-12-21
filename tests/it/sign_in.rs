@@ -1,6 +1,6 @@
 //! Signing in through fake providers, and web sessions.
 
-use std::sync::Arc;
+use std::{fs, sync::Arc};
 
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -26,11 +26,24 @@ impl Setup {
     }
 
     pub async fn with(options: Options, env: &[(&str, &str)]) -> Self {
+        Self::start(options, env, None).await
+    }
+
+    pub async fn with_scim(options: Options, token: &str) -> Self {
+        Self::start(options, &[], Some(token)).await
+    }
+
+    async fn start(options: Options, env: &[(&str, &str)], token: Option<&str>) -> Self {
         let provider = Provider::start(options).await;
         let dir = Arc::new(TempDir::new().unwrap());
         let issuer = provider.issuer();
         let mut env = env.to_vec();
         env.push(("RUSTONIC_OIDC__ISSUER", &issuer));
+        let token_path = dir.path().join("scim-token");
+        if let Some(token) = token {
+            fs::write(&token_path, format!("{token}\n")).unwrap();
+            env.push(("RUSTONIC_SCIM__TOKEN_FILE", token_path.to_str().unwrap()));
+        }
         let server = Server::start_with(&dir, &env);
         Self { provider, server }
     }

@@ -124,8 +124,101 @@ pub fn refuse(connection: &Connection, issuer: &str, subject: &str) -> rusqlite:
     Ok(())
 }
 
+/// Changes effective access inside the caller's transaction.
+pub fn apply_active(connection: &Connection, id: i64, active: bool) -> rusqlite::Result<()> {
+    let active = connection.query_row(
+        "UPDATE users SET active = ?2 AND NOT EXISTS
+            (SELECT 1 FROM admin_disabled_users WHERE user_id = ?1)
+         WHERE id = ?1 RETURNING active",
+        params![id, active],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !active {
+        connection.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
+    }
+    Ok(())
+}
+
+pub struct AdminUser {
+    pub user: User,
+    pub active: bool,
+    pub manually_disabled: bool,
+    pub sign_in_refused: bool,
+}
+
+pub fn list_for_admin(connection: &Connection) -> rusqlite::Result<Vec<AdminUser>> {
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT {}, active, d.user_id IS NOT NULL, sign_in_refused
+         FROM users LEFT JOIN admin_disabled_users AS d ON d.user_id = users.id
+         WHERE deleted_at IS NULL ORDER BY username COLLATE NOCASE",
+        User::COLUMNS,
+    ))?;
+    statement
+        .query_map([], |row| {
+            Ok(AdminUser {
+                user: User::from_row(row)?,
+                active: row.get(5)?,
+                manually_disabled: row.get(6)?,
+                sign_in_refused: row.get(7)?,
+            })
+        })?
+        .collect()
+}
+
+pub enum AccessChange {
+    Applied,
+    Forbidden,
+    Missing,
+}
+
+/// A local disable wins over SCIM while both keep using the existing effective active flag.
+/// The caller must hold a write transaction.
+pub fn set_admin_disabled(
+    connection: &Connection,
+    actor: i64,
+    target: i64,
+    disable: bool,
+) -> rusqlite::Result<AccessChange> {
+    let actor_allowed: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1
+            AND is_admin = 1 AND active = 1 AND sign_in_refused = 0 AND deleted_at IS NULL)",
+        [actor],
+        |row| row.get(0),
+    )?;
+    if actor == target || !actor_allowed {
+        return Ok(AccessChange::Forbidden);
+    }
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1 AND deleted_at IS NULL)",
+        [target],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(AccessChange::Missing);
+    }
+    if disable {
+        connection.execute(
+            "INSERT OR IGNORE INTO admin_disabled_users (user_id) VALUES (?1)",
+            [target],
+        )?;
+        apply_active(connection, target, false)?;
+    } else if connection.execute(
+        "DELETE FROM admin_disabled_users WHERE user_id = ?1",
+        [target],
+    )? > 0
+    {
+        let provider_active = connection.query_row(
+            "SELECT coalesce((SELECT active FROM scim_profiles WHERE user_id = ?1), 1)",
+            [target],
+            |row| row.get(0),
+        )?;
+        apply_active(connection, target, provider_active)?;
+    }
+    Ok(AccessChange::Applied)
+}
+
 /// Adds the first free number if the name is taken. `Ann` and `ann` count as the same name.
-fn free_username(connection: &Connection, wanted: &str) -> rusqlite::Result<String> {
+pub(super) fn free_username(connection: &Connection, wanted: &str) -> rusqlite::Result<String> {
     let mut taken = connection
         .prepare("SELECT EXISTS (SELECT 1 FROM users WHERE username = ?1 COLLATE NOCASE)")?;
     let mut name = wanted.to_owned();

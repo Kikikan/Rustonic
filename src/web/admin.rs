@@ -1,0 +1,163 @@
+use askama::Template;
+use axum::Router;
+use axum::extract::{FromRequestParts, Path, State};
+use axum::http::{StatusCode, request::Parts};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+
+use crate::AppState;
+use crate::auth::CurrentUser;
+use crate::db::{scim, users};
+use crate::time::date_time;
+
+use super::{error_page, internal_error, page};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/admin", get(show))
+        .route("/admin/scan", post(scan))
+        .route("/admin/users/{id}/disable", post(disable))
+        .route("/admin/users/{id}/enable", post(enable))
+}
+
+struct Admin(i64);
+
+impl FromRequestParts<AppState> for Admin {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        let CurrentUser(user) = CurrentUser::from_request_parts(parts, state).await?;
+        if !user.is_admin {
+            return Err(forbidden());
+        }
+        Ok(Self(user.id))
+    }
+}
+
+#[derive(Template)]
+#[template(path = "admin.html")]
+struct AdminPage {
+    users: Vec<Account>,
+    scanning: bool,
+    count: u64,
+    scim_enabled: bool,
+    last_request: Option<String>,
+}
+
+struct Account {
+    id: i64,
+    username: String,
+    display_name: String,
+    is_admin: bool,
+    status: &'static str,
+    last_login: Option<String>,
+    can_disable: bool,
+    can_enable: bool,
+}
+
+async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
+    let scim_enabled = state.config.scim.is_some();
+    let issuer = state.config.oidc.issuer.clone();
+    let stored = state
+        .db
+        .read(move |connection| {
+            let users = users::list_for_admin(connection)?;
+            let last = if scim_enabled {
+                scim::last_activity(connection, &issuer)?
+            } else {
+                None
+            };
+            Ok((users, last))
+        })
+        .await;
+    let (accounts, last) = match stored {
+        Ok(value) => value,
+        Err(error) => return internal_error(&error),
+    };
+    let users = accounts
+        .into_iter()
+        .map(|account| {
+            let user = account.user;
+            let status = if account.manually_disabled {
+                "Disabled by an administrator"
+            } else if !account.active {
+                "Disabled"
+            } else if account.sign_in_refused {
+                "Sign-in refused by group policy"
+            } else {
+                "Active"
+            };
+            Account {
+                id: user.id,
+                username: user.username,
+                display_name: user.display_name,
+                is_admin: user.is_admin,
+                status,
+                last_login: user.last_login_at.map(date_time),
+                can_disable: user.id != admin && !account.manually_disabled,
+                can_enable: user.id != admin && account.manually_disabled,
+            }
+        })
+        .collect();
+    let (scanning, count) = state.library.status();
+    page(
+        StatusCode::OK,
+        &AdminPage {
+            users,
+            scanning,
+            count,
+            scim_enabled,
+            last_request: last.map(date_time),
+        },
+    )
+}
+
+async fn scan(State(state): State<AppState>, _admin: Admin) -> Response {
+    state.library.request_scan();
+    Redirect::to("/admin").into_response()
+}
+
+async fn disable(State(state): State<AppState>, admin: Admin, Path(id): Path<i64>) -> Response {
+    change_access(&state, admin.0, id, true).await
+}
+
+async fn enable(State(state): State<AppState>, admin: Admin, Path(id): Path<i64>) -> Response {
+    change_access(&state, admin.0, id, false).await
+}
+
+async fn change_access(state: &AppState, actor: i64, id: i64, disable: bool) -> Response {
+    if actor == id {
+        return error_page(
+            StatusCode::FORBIDDEN,
+            "Request refused",
+            "You cannot change access to your own account.",
+        );
+    }
+    let result = state
+        .db
+        .write(move |connection| {
+            let transaction = connection.transaction()?;
+            let outcome = users::set_admin_disabled(&transaction, actor, id, disable)?;
+            transaction.commit()?;
+            Ok(outcome)
+        })
+        .await;
+    match result {
+        Ok(users::AccessChange::Applied) => Redirect::to("/admin").into_response(),
+        Ok(users::AccessChange::Forbidden) => forbidden(),
+        Ok(users::AccessChange::Missing) => error_page(
+            StatusCode::NOT_FOUND,
+            "User not found",
+            "This user is no longer available.",
+        ),
+        Err(error) => internal_error(&error),
+    }
+}
+
+fn forbidden() -> Response {
+    error_page(
+        StatusCode::FORBIDDEN,
+        "Access denied",
+        "This page requires an administrator account.",
+    )
+}

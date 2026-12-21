@@ -1,5 +1,6 @@
 //! The server-rendered pages.
 
+mod admin;
 mod keys;
 
 use std::fmt::Display;
@@ -39,6 +40,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .route("/account", get(keys::account))
         .route("/account/keys", post(keys::create))
         .route("/account/keys/{id}/revoke", post(keys::revoke))
+        .merge(admin::router())
         .route("/style.css", get(style))
         .merge(auth::router())
         .layer(from_fn_with_state(
