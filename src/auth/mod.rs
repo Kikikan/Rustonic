@@ -1,6 +1,8 @@
 //! Signing in through the OpenID Connect provider, and web sessions.
 
+pub mod api_keys;
 mod oidc;
+pub mod rest;
 mod routes;
 mod session;
 
@@ -29,7 +31,7 @@ fn hash(token: &str) -> Hash {
 }
 
 /// Unix time in seconds.
-fn now() -> i64 {
+pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()

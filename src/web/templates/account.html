@@ -8,6 +8,48 @@
 <dt>Role</dt>
 <dd>{% if user.is_admin %}Administrator{% else %}User{% endif %}</dd>
 </dl>
+
+<h2>Music apps</h2>
+<p>Each music app signs in with its own API key. Revoke a key when you stop using the app.</p>
+{% if let Some((date, paused)) = pause %}
+{% if paused %}
+<p class="notice">Your keys are paused, because your last sign-in on this page was too long ago.
+Sign out and sign in again to resume them.</p>
+{% else %}
+<p class="notice">Your keys keep working until {{ date }}. Sign in on this page again before
+then, or your music apps will stop working.</p>
+{% endif %}
+{% endif %}
+{% if keys.is_empty() %}
+<p>You have no API keys yet.</p>
+{% else %}
+<table>
+<thead>
+<tr><th>Name</th><th>Created</th><th>Last used</th><th></th></tr>
+</thead>
+<tbody>
+{% for key in keys %}
+<tr>
+<td>{{ key.name }}</td>
+<td>{{ key.created }}</td>
+<td>{{ key.last_used }}</td>
+<td>
+<form method="post" action="/account/keys/{{ key.id }}/revoke">
+<button>Revoke</button>
+</form>
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+<form method="post" action="/account/keys" class="inline">
+<label for="name">Name of the app</label>
+<input id="name" name="name" required maxlength="{{ max_name_length }}" placeholder="Symfonium on my phone">
+<button>Create key</button>
+</form>
+
+<h2>Session</h2>
 <form method="post" action="/auth/logout">
 <button>Sign out</button>
 </form>

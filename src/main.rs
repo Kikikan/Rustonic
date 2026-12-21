@@ -8,12 +8,14 @@ mod auth;
 mod config;
 mod db;
 mod health;
+mod subsonic;
 mod web;
 
 use std::error::Error;
 use std::fs;
 use std::future::Future;
 use std::io::{self, IsTerminal};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -28,6 +30,7 @@ use tokio::time::timeout;
 use tracing_subscriber::EnvFilter;
 
 use crate::auth::Oidc;
+use crate::auth::rest::FailureLimit;
 use crate::config::Config;
 use crate::db::Db;
 
@@ -45,6 +48,7 @@ struct AppState {
     config: Arc<Config>,
     db: Db,
     oidc: Arc<Oidc>,
+    failures: Arc<FailureLimit>,
 }
 
 impl FromRef<AppState> for Db {
@@ -139,6 +143,7 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
         oidc: Arc::new(Oidc::new(Arc::clone(&config))?),
         config,
         db: db.clone(),
+        failures: Arc::default(),
     };
     tracing::info!("listening on {}", listener.local_addr()?);
 
@@ -157,6 +162,7 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
 fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health::health))
+        .merge(subsonic::router())
         .merge(web::router(&state))
         .with_state(state)
 }
@@ -168,7 +174,9 @@ async fn serve(
     stop: impl Future<Output = ()>,
 ) -> io::Result<()> {
     let (start_drain, drain) = oneshot::channel::<()>();
-    let server = axum::serve(listener, router).with_graceful_shutdown(async {
+    // The client address is needed to limit failed sign-ins.
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    let server = axum::serve(listener, service).with_graceful_shutdown(async {
         // An error means the sender is gone, which is a reason to stop as well.
         let _ = drain.await;
     });

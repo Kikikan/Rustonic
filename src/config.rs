@@ -181,6 +181,31 @@ pub struct Network {
     pub prefix: u8,
 }
 
+impl Network {
+    /// IPv4 addresses written as IPv6 (`::ffff:10.0.0.1`) count as IPv4.
+    pub fn contains(&self, address: IpAddr) -> bool {
+        let (network, address, width) = match (self.address, address.to_canonical()) {
+            (IpAddr::V4(network), IpAddr::V4(address)) => (
+                u128::from(network.to_bits()),
+                u128::from(address.to_bits()),
+                32,
+            ),
+            (IpAddr::V6(network), IpAddr::V4(address)) => {
+                (network.to_bits(), address.to_ipv6_mapped().to_bits(), 128)
+            }
+            (IpAddr::V6(network), IpAddr::V6(address)) => {
+                (network.to_bits(), address.to_bits(), 128)
+            }
+            (IpAddr::V4(_), IpAddr::V6(_)) => return false,
+        };
+        // Only a prefix of 0 shifts by the full 128 bits, and it contains every address.
+        (network ^ address)
+            .checked_shr(width - u32::from(self.prefix))
+            .unwrap_or(0)
+            == 0
+    }
+}
+
 fn default_listen() -> SocketAddr {
     SocketAddr::from(([0, 0, 0, 0], 4533))
 }
@@ -493,6 +518,32 @@ mod tests {
     use super::*;
 
     const EXAMPLE: &str = include_str!("../config.example.toml");
+
+    #[test]
+    fn networks_contain_their_addresses() {
+        let contains = |network: &str, address: &str| {
+            parse_network(network)
+                .unwrap()
+                .contains(address.parse().unwrap())
+        };
+        assert!(contains("10.0.0.0/8", "10.255.0.1"));
+        assert!(!contains("10.0.0.0/8", "11.0.0.1"));
+        assert!(contains("10.0.0.0/8", "::ffff:10.1.2.3"));
+        assert!(contains("192.168.1.5", "192.168.1.5"));
+        assert!(!contains("192.168.1.5", "192.168.1.4"));
+        assert!(contains("0.0.0.0/0", "8.8.8.8"));
+        assert!(!contains("0.0.0.0/0", "::1"));
+        assert!(contains("172.16.0.0/12", "172.31.255.255"));
+        assert!(!contains("172.16.0.0/12", "172.32.0.0"));
+        assert!(contains("fd00::/8", "fd12::1"));
+        assert!(!contains("fd00::/8", "fe00::1"));
+        assert!(contains("::/0", "2001:db8::1"));
+        assert!(contains("::/0", "10.0.0.1"));
+        assert!(contains("::1", "::1"));
+        assert!(!contains("::1", "::2"));
+        assert!(contains("::ffff:10.0.0.0/104", "10.9.9.9"));
+        assert!(!contains("::ffff:10.0.0.0/104", "11.9.9.9"));
+    }
 
     /// Loads a configuration with a real secret file in place of the one it names.
     fn load(text: &str, env: &[(&str, &str)]) -> Result<Config, String> {

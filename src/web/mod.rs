@@ -1,5 +1,7 @@
 //! The server-rendered pages.
 
+mod keys;
+
 use std::fmt::Display;
 use std::sync::Arc;
 
@@ -13,11 +15,10 @@ use axum::http::header::{
 };
 use axum::middleware::{from_fn_with_state, map_response};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 
 use crate::AppState;
 use crate::auth::{self, CurrentUser};
-use crate::db::users::User;
 
 const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
     // No `form-action`: it would block the redirect from the sign-in button to the provider.
@@ -35,7 +36,9 @@ const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
 pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/", get(sign_in))
-        .route("/account", get(account))
+        .route("/account", get(keys::account))
+        .route("/account/keys", post(keys::create))
+        .route("/account/keys/{id}/revoke", post(keys::revoke))
         .route("/style.css", get(style))
         .merge(auth::router())
         .layer(from_fn_with_state(
@@ -58,12 +61,6 @@ struct SignInPage<'a> {
 }
 
 #[derive(Template)]
-#[template(path = "account.html")]
-struct AccountPage {
-    user: User,
-}
-
-#[derive(Template)]
 #[template(path = "error.html")]
 struct ErrorPage<'a> {
     title: &'a str,
@@ -76,10 +73,6 @@ async fn sign_in(State(state): State<AppState>, user: Option<CurrentUser>) -> Re
     }
     let provider_name = &state.config.oidc.provider_name;
     page(StatusCode::OK, &SignInPage { provider_name })
-}
-
-async fn account(CurrentUser(user): CurrentUser) -> Response {
-    page(StatusCode::OK, &AccountPage { user })
 }
 
 async fn style() -> impl IntoResponse {

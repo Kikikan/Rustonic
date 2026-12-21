@@ -1,5 +1,6 @@
 //! Database connections and migrations.
 
+pub mod api_keys;
 pub mod sessions;
 pub mod users;
 
@@ -15,6 +16,7 @@ use tokio::sync::Semaphore;
 const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0001_init.sql"),
     include_str!("../../migrations/0002_sessions.sql"),
+    include_str!("../../migrations/0003_api_keys.sql"),
 ];
 
 const MAX_READERS: usize = 4;
@@ -151,6 +153,15 @@ fn configure(connection: &Connection) -> rusqlite::Result<()> {
     connection.pragma_update(None, "foreign_keys", true)?;
     // The container has no writable /tmp.
     connection.pragma_update(None, "temp_store", "MEMORY")
+}
+
+/// A configured database with the current schema, for tests.
+#[cfg(test)]
+pub fn in_memory() -> Connection {
+    let mut connection = Connection::open_in_memory().unwrap_or_else(|error| panic!("{error}"));
+    configure(&connection).unwrap_or_else(|error| panic!("{error}"));
+    migrate(&mut connection, MIGRATIONS).unwrap_or_else(|error| panic!("{error}"));
+    connection
 }
 
 fn schema_version(connection: &Connection) -> rusqlite::Result<usize> {

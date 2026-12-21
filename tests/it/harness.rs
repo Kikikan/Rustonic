@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use reqwest::header::{COOKIE, LOCATION, ORIGIN, SET_COOKIE};
+use reqwest::header::{CONTENT_TYPE, COOKIE, LOCATION, ORIGIN, SET_COOKIE};
 use reqwest::{Method, StatusCode};
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -92,6 +92,11 @@ impl Server {
         panic!("`{text}` is missing from the log:\n{}", self.log());
     }
 
+    /// Where the database and its write-ahead log are.
+    pub fn database_dir(&self) -> std::path::PathBuf {
+        self.dir.path().join("data")
+    }
+
     /// The server's own database, to check it or to move time forward.
     pub fn database(&self) -> Connection {
         Connection::open(self.dir.path().join("data/rustonic.db")).unwrap()
@@ -150,6 +155,22 @@ impl Browser {
     }
 
     pub async fn send(&mut self, method: Method, path: &str, origin: Option<&str>) -> Page {
+        self.send_form(method, path, origin, None).await
+    }
+
+    /// Posts a form from our own pages.
+    pub async fn submit(&mut self, path: &str, form: &str) -> Page {
+        self.send_form(Method::POST, path, Some(PUBLIC_URL), Some(form))
+            .await
+    }
+
+    pub async fn send_form(
+        &mut self,
+        method: Method,
+        path: &str,
+        origin: Option<&str>,
+        form: Option<&str>,
+    ) -> Page {
         let cookies: Vec<_> = self
             .cookies
             .iter()
@@ -161,6 +182,11 @@ impl Browser {
             .header(COOKIE, cookies.join("; "));
         if let Some(origin) = origin {
             request = request.header(ORIGIN, origin);
+        }
+        if let Some(form) = form {
+            request = request
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(form.to_owned());
         }
         let response = request.send().await.unwrap();
 

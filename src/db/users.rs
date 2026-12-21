@@ -6,20 +6,52 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 const FALLBACK_USERNAME: &str = "user";
 
 pub struct User {
+    pub id: i64,
     pub username: String,
     pub display_name: String,
     pub is_admin: bool,
+    pub last_login_at: Option<i64>,
 }
 
 impl User {
-    /// Expects the columns `username`, `display_name` and `is_admin`.
+    /// The columns that `from_row` expects, from the `users` table.
+    pub const COLUMNS: &str =
+        "users.id, users.username, users.display_name, users.is_admin, users.last_login_at";
+
     pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
-            username: row.get("username")?,
-            display_name: row.get("display_name")?,
-            is_admin: row.get("is_admin")?,
+            id: row.get(0)?,
+            username: row.get(1)?,
+            display_name: row.get(2)?,
+            is_admin: row.get(3)?,
+            last_login_at: row.get(4)?,
         })
     }
+}
+
+/// A user who has not been deleted, found by name without regard to ASCII case.
+pub fn find_by_name(connection: &Connection, username: &str) -> rusqlite::Result<Option<User>> {
+    connection
+        .query_row(
+            &format!(
+                "SELECT {} FROM users
+                 WHERE username = ?1 COLLATE NOCASE AND deleted_at IS NULL",
+                User::COLUMNS
+            ),
+            [username],
+            User::from_row,
+        )
+        .optional()
+}
+
+/// Every user who has not been deleted, by name.
+pub fn list(connection: &Connection) -> rusqlite::Result<Vec<User>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {} FROM users WHERE deleted_at IS NULL ORDER BY username COLLATE NOCASE",
+        User::COLUMNS
+    ))?;
+    let users = statement.query_map([], User::from_row)?;
+    users.collect()
 }
 
 /// What the provider said about the person who signed in.

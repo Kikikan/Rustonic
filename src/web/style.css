@@ -4,7 +4,7 @@
 }
 
 main {
-    max-width: 32rem;
+    max-width: 40rem;
     margin: 15vh auto 0;
     padding: 0 1rem;
 }
@@ -28,4 +28,46 @@ button {
     font: inherit;
     padding: 0.5rem 1rem;
     cursor: pointer;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 1rem;
+}
+
+th,
+td {
+    text-align: left;
+    padding: 0.25rem 0.5rem 0.25rem 0;
+    overflow-wrap: anywhere;
+}
+
+input {
+    font: inherit;
+    padding: 0.5rem;
+}
+
+form.inline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+form.inline input {
+    flex: 1 1 12rem;
+}
+
+.notice {
+    padding: 0.5rem 0.75rem;
+    border-left: 0.25rem solid currentColor;
+}
+
+code.key {
+    display: block;
+    padding: 0.5rem;
+    overflow-wrap: anywhere;
+    user-select: all;
+    border: 1px solid;
 }

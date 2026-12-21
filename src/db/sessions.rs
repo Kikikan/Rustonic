@@ -76,10 +76,12 @@ pub fn find_user(
 ) -> rusqlite::Result<Option<User>> {
     connection
         .query_row(
-            "SELECT username, display_name, is_admin
-             FROM sessions JOIN users ON users.id = sessions.user_id
-             WHERE token_hash = ?1 AND expires_at > ?2
-                 AND active = 1 AND sign_in_refused = 0 AND deleted_at IS NULL",
+            &format!(
+                "SELECT {} FROM sessions JOIN users ON users.id = sessions.user_id
+                 WHERE token_hash = ?1 AND expires_at > ?2
+                     AND active = 1 AND sign_in_refused = 0 AND deleted_at IS NULL",
+                User::COLUMNS
+            ),
             params![token, now],
             User::from_row,
         )

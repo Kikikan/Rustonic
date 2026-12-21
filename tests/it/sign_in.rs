@@ -12,20 +12,20 @@ use crate::provider::{Answer, AuthorizationRequest, Flavor, Options, Provider, S
 
 const SESSION: &str = "__Host-rustonic_session";
 const LOGIN: &str = "__Host-rustonic_login";
-const ADMINS: &str = "music-admins";
+pub const ADMINS: &str = "music-admins";
 const WEEK: i64 = 7 * 24 * 60 * 60;
 
-struct Setup {
-    provider: Provider,
-    server: Server,
+pub struct Setup {
+    pub provider: Provider,
+    pub server: Server,
 }
 
 impl Setup {
-    async fn new() -> Self {
+    pub async fn new() -> Self {
         Self::with(Options::default(), &[]).await
     }
 
-    async fn with(options: Options, env: &[(&str, &str)]) -> Self {
+    pub async fn with(options: Options, env: &[(&str, &str)]) -> Self {
         let provider = Provider::start(options).await;
         let dir = Arc::new(TempDir::new().unwrap());
         let issuer = provider.issuer();
@@ -35,12 +35,12 @@ impl Setup {
         Self { provider, server }
     }
 
-    fn browser(&self) -> Browser {
+    pub fn browser(&self) -> Browser {
         Browser::new(&self.server)
     }
 
     /// Signs in with a correct answer that `change` can spoil.
-    async fn sign_in_with(
+    pub async fn sign_in_with(
         &self,
         browser: &mut Browser,
         (subject, name, groups): (&str, &str, &[&str]),
@@ -54,7 +54,7 @@ impl Setup {
     }
 
     /// Signs in and returns the browser.
-    async fn sign_in(&self, subject: &str, name: &str, groups: &[&str]) -> Browser {
+    pub async fn sign_in(&self, subject: &str, name: &str, groups: &[&str]) -> Browser {
         let mut browser = self.browser();
         let page = self
             .sign_in_with(&mut browser, (subject, name, groups), |_| {})
@@ -86,7 +86,7 @@ fn callback(code: &str, state: &str) -> String {
 }
 
 #[track_caller]
-fn assert_signed_in(page: &Page) {
+pub fn assert_signed_in(page: &Page) {
     assert_eq!(page.status, 303, "{}", page.body);
     assert_eq!(page.location.as_deref(), Some("/account"));
 }

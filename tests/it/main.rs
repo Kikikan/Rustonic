@@ -3,6 +3,7 @@
 // The clippy.toml exception covers test functions, but not the helper functions here.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod api;
 mod harness;
 mod provider;
 mod sign_in;
