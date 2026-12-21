@@ -38,7 +38,29 @@ impl Params {
             .ok_or_else(|| ApiError::missing(name))
     }
 
-    #[allow(dead_code, reason = "first used by milestone 5; tested already")]
+    /// A whole number that is not negative, or `None` if it was not sent.
+    pub fn number(&self, name: &str) -> Result<Option<i64>, ApiError> {
+        match self.get(name) {
+            None | Some("") => Ok(None),
+            Some(text) => text
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|&number| number >= 0)
+                .map(Some)
+                .ok_or_else(|| ApiError::generic(format!("Invalid value for {name}: {text}"))),
+        }
+    }
+
+    /// A count or an offset: the default if it was not sent, and at most `max`.
+    pub fn limited(&self, name: &str, default: i64, max: i64) -> Result<i64, ApiError> {
+        Ok(self.number(name)?.unwrap_or(default).min(max))
+    }
+
+    #[allow(
+        dead_code,
+        reason = "first used by playlists in milestone 7; tested already"
+    )]
     pub fn all(&self, name: &str) -> impl Iterator<Item = &str> {
         self.0
             .iter()
@@ -67,6 +89,20 @@ mod tests {
         assert_eq!(params.required("name").unwrap(), "a b c");
         assert_eq!(params.required("empty").unwrap_err().code, 10);
         assert_eq!(params.required("missing").unwrap_err().code, 10);
+    }
+
+    #[test]
+    fn numbers_are_whole_not_negative_and_limited() {
+        let params = Params::parse(Some("a=5&b=-1&c=x&d=&e=900&f=%205"), None);
+        assert_eq!(params.number("a").unwrap(), Some(5));
+        assert_eq!(params.number("missing").unwrap(), None);
+        assert_eq!(params.number("d").unwrap(), None);
+        assert_eq!(params.number("f").unwrap(), Some(5));
+        assert_eq!(params.number("b").unwrap_err().code, 0);
+        assert_eq!(params.number("c").unwrap_err().code, 0);
+        assert_eq!(params.limited("e", 10, 500).unwrap(), 500);
+        assert_eq!(params.limited("missing", 10, 500).unwrap(), 10);
+        assert_eq!(params.limited("a", 10, 500).unwrap(), 5);
     }
 
     #[test]

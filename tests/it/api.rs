@@ -14,20 +14,22 @@ const HELP: &str = "http://localhost:4533/account";
 const DAY: i64 = 24 * 60 * 60;
 
 /// A music app.
-struct App {
-    http: reqwest::Client,
-    address: String,
+pub struct App {
+    pub http: reqwest::Client,
+    pub address: String,
 }
 
-struct Answer {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: String,
+pub struct Answer {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: String,
+    /// The body as it came, for images.
+    pub bytes: Vec<u8>,
 }
 
 impl Answer {
     /// The `subsonic-response` object of a JSON answer.
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         assert_eq!(self.status, 200, "{}", self.body);
         assert_eq!(self.headers[CONTENT_TYPE], "application/json");
         let mut value: Value = serde_json::from_str(&self.body).unwrap();
@@ -36,14 +38,14 @@ impl Answer {
 }
 
 impl App {
-    fn new(setup: &Setup) -> Self {
+    pub fn new(setup: &Setup) -> Self {
         Self {
             http: reqwest::Client::new(),
             address: setup.server.address.clone(),
         }
     }
 
-    async fn get(&self, path: &str, query: &str) -> Answer {
+    pub async fn get(&self, path: &str, query: &str) -> Answer {
         let url = format!("http://{}/rest/{path}?{query}", self.address);
         self.send(self.http.get(url)).await
     }
@@ -63,22 +65,31 @@ impl App {
 
     async fn send(&self, request: reqwest::RequestBuilder) -> Answer {
         let response = request.send().await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.bytes().await.unwrap().to_vec();
         Answer {
-            status: response.status(),
-            headers: response.headers().clone(),
-            body: response.text().await.unwrap(),
+            status,
+            headers,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+            bytes,
         }
     }
 
     /// Calls a method with `f=json` and returns the `subsonic-response` object.
-    async fn json(&self, method: &str, query: &str) -> Value {
-        self.get(method, &format!("{query}&f=json&v=1.16.1&c=test"))
-            .await
-            .json()
+    /// Calls a method in JSON, checks the answer against the OpenSubsonic schema and returns
+    /// its `subsonic-response` object.
+    pub async fn json(&self, method: &str, query: &str) -> Value {
+        let answer = self
+            .get(method, &format!("{query}&f=json&v=1.16.1&c=test"))
+            .await;
+        let json = answer.json();
+        crate::schema::check(method, &serde_json::json!({ "subsonic-response": json }));
+        json
     }
 
     /// Checks that a call fails with this code, in JSON and in XML.
-    async fn assert_error(&self, method: &str, query: &str, code: i64) -> Value {
+    pub async fn assert_error(&self, method: &str, query: &str, code: i64) -> Value {
         let json = self.json(method, query).await;
         assert_eq!(json["status"], "failed", "{query}: {json}");
         assert_eq!(json["error"]["code"], code, "{query}: {json}");
@@ -109,7 +120,7 @@ impl App {
 }
 
 /// Creates a key on the account page and returns it.
-async fn create_key(browser: &mut Browser, name: &str) -> String {
+pub async fn create_key(browser: &mut Browser, name: &str) -> String {
     let page = browser
         .submit("/account/keys", &format!("name={name}"))
         .await;

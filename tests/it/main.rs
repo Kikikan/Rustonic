@@ -4,7 +4,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod api;
+mod browse;
 mod harness;
+mod library;
 mod provider;
+mod schema;
 mod sign_in;
 mod startup;

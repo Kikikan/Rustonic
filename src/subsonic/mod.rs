@@ -1,8 +1,14 @@
 //! The Subsonic API under `/rest`.
 
+mod browse;
 mod error;
+mod items;
+mod lists;
+pub mod media;
 mod params;
 mod response;
+mod scanning;
+mod search;
 mod system;
 mod users;
 
@@ -72,6 +78,13 @@ async fn handle(
             return (StatusCode::TOO_MANY_REQUESTS, retry, response).into_response();
         }
     };
+    if matches!(method, "getCoverArt" | "getAvatar") {
+        let result = match method {
+            "getCoverArt" => media::get_cover_art(&state, &params).await,
+            _ => media::get_avatar(&params),
+        };
+        return result.unwrap_or_else(|error| render(&error.response(), &format));
+    }
     let result = call(&state, method, &user, &params).await;
     match result {
         Ok(element) => render(&element, &format),
@@ -91,6 +104,23 @@ async fn call(
         "tokenInfo" => Ok(system::token_info(user)),
         "getUser" => users::get_user(state, user, params).await,
         "getUsers" => users::get_users(state, user).await,
+        "startScan" => scanning::start_scan(state, user),
+        "getScanStatus" => Ok(scanning::get_scan_status(state)),
+        "getMusicFolders" => Ok(browse::get_music_folders(state)),
+        "getIndexes" => browse::get_indexes(state, params).await,
+        "getMusicDirectory" => browse::get_music_directory(state, params).await,
+        "getGenres" => browse::get_genres(state).await,
+        "getArtists" => browse::get_artists(state, params).await,
+        "getArtist" => browse::get_artist(state, params).await,
+        "getAlbum" => browse::get_album(state, params).await,
+        "getSong" => browse::get_song(state, params).await,
+        "getAlbumList" => lists::get_album_list(state, params, lists::Kind::Folders).await,
+        "getAlbumList2" => lists::get_album_list(state, params, lists::Kind::Tags).await,
+        "getRandomSongs" => lists::get_random_songs(state, params).await,
+        "getSongsByGenre" => lists::get_songs_by_genre(state, params).await,
+        "search" => search::search_old(state, params).await,
+        "search2" => search::search(state, params, search::Version::Two).await,
+        "search3" => search::search(state, params, search::Version::Three).await,
         _ if ACCOUNT_METHODS.contains(&method) => Err(ApiError::not_allowed(
             "Accounts are managed by the identity provider.",
         )

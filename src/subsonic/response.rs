@@ -93,10 +93,6 @@ impl Element {
         self
     }
 
-    #[allow(
-        dead_code,
-        reason = "first used by lyrics in milestone 10; tested already"
-    )]
     pub fn text(mut self, text: impl Into<String>) -> Self {
         self.text = Some(text.into());
         self

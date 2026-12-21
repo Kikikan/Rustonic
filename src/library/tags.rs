@@ -1,0 +1,263 @@
+//! Reading tags and audio properties with lofty.
+
+use std::io::Seek;
+use std::path::Path;
+
+use lofty::config::ParseOptions;
+use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
+use lofty::id3::v2::Id3v2Tag;
+use lofty::mpeg::MpegFile;
+use lofty::picture::PictureType;
+use lofty::probe::Probe;
+use lofty::tag::{Accessor, ItemKey, Tag};
+use sha2::{Digest, Sha256};
+
+/// The file extensions the scanner reads, with their content types.
+const AUDIO_TYPES: &[(&str, &str)] = &[
+    ("mp3", "audio/mpeg"),
+    ("flac", "audio/flac"),
+    ("ogg", "audio/ogg"),
+    ("oga", "audio/ogg"),
+    ("opus", "audio/ogg"),
+    ("m4a", "audio/mp4"),
+    ("m4b", "audio/mp4"),
+    ("aac", "audio/aac"),
+    ("wav", "audio/wav"),
+    ("aif", "audio/aiff"),
+    ("aiff", "audio/aiff"),
+    ("wv", "audio/x-wavpack"),
+    ("ape", "audio/x-ape"),
+    ("mpc", "audio/x-musepack"),
+];
+
+/// The content type of an audio file, if the scanner reads files with this extension.
+pub fn audio_type(extension: &str) -> Option<&'static str> {
+    AUDIO_TYPES
+        .iter()
+        .find(|(known, _)| extension.eq_ignore_ascii_case(known))
+        .map(|(_, content_type)| *content_type)
+}
+
+/// What one audio file says about itself. Missing tags are `None` or empty.
+#[derive(Debug, Default)]
+pub struct Tags {
+    pub title: Option<String>,
+    pub artists: Vec<String>,
+    /// The artist tag as written, such as "A feat. B", for display.
+    pub artist_display: Option<String>,
+    pub album: Option<String>,
+    pub album_artists: Vec<String>,
+    pub album_artist_display: Option<String>,
+    pub track: Option<u32>,
+    pub disc: Option<u32>,
+    pub year: Option<u16>,
+    pub genres: Vec<String>,
+    pub compilation: bool,
+    pub release_id: Option<String>,
+    pub recording_id: Option<String>,
+    pub duration_ms: u64,
+    /// In kbit/s.
+    pub bitrate: Option<u32>,
+    pub sample_rate: Option<u32>,
+    pub bit_depth: Option<u8>,
+    pub channels: Option<u8>,
+    pub picture: Option<Image>,
+}
+
+/// An image, identified by the hash of its content.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    pub hash: [u8; 32],
+    pub mime_type: &'static str,
+}
+
+impl Image {
+    /// JPEG, PNG and WebP only, recognized by their content.
+    pub fn from_bytes(data: &[u8]) -> Option<Self> {
+        let mime_type = image_type(data)?;
+        Some(Self {
+            hash: Sha256::digest(data).into(),
+            mime_type,
+        })
+    }
+}
+
+pub fn image_type(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.len() >= 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Reads tags, properties and the embedded cover. The format comes from the content.
+pub fn read(path: &Path) -> Result<Tags, lofty::error::FileParseError> {
+    let probe = Probe::open(path)?.guess_file_type()?;
+    let mut ids = MusicBrainzIds::default();
+    let file: TaggedFile = if probe.file_type() == Some(FileType::Mpeg) {
+        let mut reader = probe.into_inner();
+        reader.rewind()?;
+        let mpeg = MpegFile::read_from(&mut reader, ParseOptions::new())?;
+        if let Some(tag) = mpeg.id3v2() {
+            ids = MusicBrainzIds::from_vorbis_names(tag);
+        }
+        mpeg.into()
+    } else {
+        probe.read()?
+    };
+    let properties = file.properties();
+    let mut tags = Tags {
+        duration_ms: u64::try_from(properties.duration().as_millis()).unwrap_or(u64::MAX),
+        bitrate: properties.audio_bitrate().or(properties.overall_bitrate()),
+        sample_rate: properties.sample_rate(),
+        bit_depth: properties.bit_depth(),
+        channels: properties.channels(),
+        ..Tags::default()
+    };
+    if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
+        read_tag(tag, &mut tags);
+    }
+    tags.release_id = tags.release_id.or(ids.release);
+    tags.recording_id = tags.recording_id.or(ids.recording);
+    Ok(tags)
+}
+
+/// MusicBrainz IDs in ID3 frames named the Vorbis way, as ffmpeg writes them when it converts
+/// a FLAC file. lofty only knows the names MusicBrainz Picard uses in ID3, such as
+/// `MusicBrainz Album Id`.
+#[derive(Default)]
+struct MusicBrainzIds {
+    release: Option<String>,
+    recording: Option<String>,
+}
+
+impl MusicBrainzIds {
+    fn from_vorbis_names(tag: &Id3v2Tag) -> Self {
+        let text = |name| tag.get_user_text(name).and_then(clean);
+        Self {
+            release: text("MUSICBRAINZ_ALBUMID"),
+            recording: text("MUSICBRAINZ_TRACKID"),
+        }
+    }
+}
+
+fn read_tag(tag: &Tag, tags: &mut Tags) {
+    let text = |key| tag.get_string(key).and_then(clean);
+    let list = |key| -> Vec<String> { tag.get_strings(key).filter_map(clean).collect() };
+
+    tags.title = tag.title().as_deref().and_then(clean);
+    tags.artist_display = text(ItemKey::TrackArtist);
+    tags.artists = first_list(list(ItemKey::TrackArtists), list(ItemKey::TrackArtist));
+    tags.album = tag.album().as_deref().and_then(clean);
+    tags.album_artist_display = text(ItemKey::AlbumArtist);
+    tags.album_artists = first_list(list(ItemKey::AlbumArtists), list(ItemKey::AlbumArtist));
+    tags.track = tag.track().filter(|&n| n > 0);
+    tags.disc = tag.disk().filter(|&n| n > 0);
+    tags.year = tag
+        .date()
+        .map(|date| date.year)
+        .or_else(|| {
+            [ItemKey::Year, ItemKey::ReleaseDate]
+                .into_iter()
+                .find_map(|key| year(tag.get_string(key)?))
+        })
+        .filter(|&year| year > 0);
+    tags.genres = list(ItemKey::Genre);
+    tags.compilation = text(ItemKey::FlagCompilation)
+        .is_some_and(|flag| matches!(flag.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    tags.release_id = text(ItemKey::MusicBrainzReleaseId);
+    tags.recording_id = text(ItemKey::MusicBrainzRecordingId);
+
+    let pictures = tag.pictures();
+    let cover = pictures
+        .iter()
+        .find(|picture| picture.pic_type() == PictureType::CoverFront)
+        .into_iter()
+        .chain(pictures);
+    tags.picture = cover
+        .filter_map(|picture| Image::from_bytes(picture.data()))
+        .next();
+}
+
+/// Trimmed, and `None` if nothing is left.
+fn clean(text: &str) -> Option<String> {
+    let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// The multi-value tag if it is there, otherwise the single one. Repeated names count once.
+fn first_list(preferred: Vec<String>, fallback: Vec<String>) -> Vec<String> {
+    let mut names = if preferred.is_empty() {
+        fallback
+    } else {
+        preferred
+    };
+    let mut seen = Vec::new();
+    names.retain(|name| {
+        let new = !seen.contains(name);
+        seen.push(name.clone());
+        new
+    });
+    names
+}
+
+/// The year at the start of a date such as `2024` or `2024-05-01`.
+fn year(text: &str) -> Option<u16> {
+    let digits: String = text.trim().chars().take(4).collect();
+    if digits.len() == 4 && digits.chars().all(|c| c.is_ascii_digit()) {
+        digits.parse().ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_types_are_known_by_extension() {
+        assert_eq!(audio_type("MP3"), Some("audio/mpeg"));
+        assert_eq!(audio_type("opus"), Some("audio/ogg"));
+        assert_eq!(audio_type("txt"), None);
+        assert_eq!(audio_type(""), None);
+    }
+
+    #[test]
+    fn images_are_recognized_by_content() {
+        assert_eq!(image_type(b"\xFF\xD8\xFF\xE0rest"), Some("image/jpeg"));
+        assert_eq!(image_type(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
+        assert_eq!(image_type(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(image_type(b"RIFF\0\0\0\0WAVE"), None);
+        assert_eq!(image_type(b"GIF89a"), None);
+        assert_eq!(image_type(b""), None);
+        let image = Image::from_bytes(b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!(image.mime_type, "image/png");
+        assert_ne!(image.hash, [0; 32]);
+    }
+
+    #[test]
+    fn years_come_from_the_start_of_dates() {
+        assert_eq!(year("2024"), Some(2024));
+        assert_eq!(year(" 1999-05-01"), Some(1999));
+        assert_eq!(year("99"), None);
+        assert_eq!(year("abcd"), None);
+        assert_eq!(year("２０２４"), None);
+    }
+
+    #[test]
+    fn lists_keep_order_without_repeats() {
+        let names = |list: &[&str]| list.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            first_list(names(&["a", "b", "a"]), names(&["c"])),
+            ["a", "b"]
+        );
+        assert_eq!(first_list(Vec::new(), names(&["c"])), ["c"]);
+        assert_eq!(clean("  x \0"), Some("x".to_owned()));
+        assert_eq!(clean(" \0 "), None);
+    }
+}

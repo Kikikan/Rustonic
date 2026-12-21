@@ -8,7 +8,9 @@ mod auth;
 mod config;
 mod db;
 mod health;
+mod library;
 mod subsonic;
+mod time;
 mod web;
 
 use std::error::Error;
@@ -33,6 +35,7 @@ use crate::auth::Oidc;
 use crate::auth::rest::FailureLimit;
 use crate::config::Config;
 use crate::db::Db;
+use crate::library::Library;
 
 const DEFAULT_CONFIG: &str = "/config/config.toml";
 const USAGE: &str = "usage: rustonic [--config FILE] [healthcheck]";
@@ -49,6 +52,9 @@ struct AppState {
     db: Db,
     oidc: Arc<Oidc>,
     failures: Arc<FailureLimit>,
+    library: Arc<Library>,
+    /// Limits how many cover images are resized at once.
+    resizes: Arc<tokio::sync::Semaphore>,
 }
 
 impl FromRef<AppState> for Db {
@@ -138,16 +144,25 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
     let listener = TcpListener::bind(config.listen)
         .await
         .map_err(|error| format!("setting `listen`: cannot use {}: {error}", config.listen))?;
+    let library = Library::open(db.clone(), &config)?;
+    let scanner = library.start();
     let config = Arc::new(config);
     let state = AppState {
         oidc: Arc::new(Oidc::new(Arc::clone(&config))?),
         config,
         db: db.clone(),
         failures: Arc::default(),
+        library: Arc::clone(&library),
+        resizes: subsonic::media::resize_permits(),
     };
     tracing::info!("listening on {}", listener.local_addr()?);
 
     serve(listener, router(state), stop).await?;
+    library.stop();
+    // A scan stops between two files; the database is consistent either way.
+    if timeout(DATABASE_CLOSE_TIMEOUT, scanner).await.is_err() {
+        tracing::warn!("the scan was still busy while stopping");
+    }
 
     let optimize = db.write(|connection| connection.execute_batch("PRAGMA optimize"));
     match timeout(DATABASE_CLOSE_TIMEOUT, optimize).await {

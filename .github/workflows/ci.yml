@@ -37,6 +37,11 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
           rustup default "$RUST_VERSION"
+      - name: Install ffmpeg
+        # The tests create their audio files with it.
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
       - name: Formatting
         run: cargo fmt --check
       - name: Lints

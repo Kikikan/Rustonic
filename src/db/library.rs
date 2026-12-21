@@ -1,0 +1,483 @@
+//! Folders, tracks, albums, artists, genres and artwork, as the scanner writes them.
+
+use std::collections::HashMap;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::library::names::{fold, sort_name};
+use crate::library::tags::Image;
+
+/// Missing files are removed after this many seconds, 30 days.
+pub const PURGE_AFTER: i64 = 30 * 24 * 60 * 60;
+
+/// Track artists and album artists.
+const ROLE_ARTIST: &str = "artist";
+const ROLE_ALBUM_ARTIST: &str = "albumartist";
+
+/// Stores the configured folders, keeping the ID of a known name. Returns the IDs in order.
+pub fn sync_folders(
+    connection: &Connection,
+    folders: &[(String, String)],
+) -> rusqlite::Result<Vec<i64>> {
+    let mut statement = connection.prepare(
+        "INSERT INTO music_folders (name, path) VALUES (?1, ?2)
+         ON CONFLICT (name) DO UPDATE SET path = excluded.path
+         RETURNING id",
+    )?;
+    folders
+        .iter()
+        .map(|(name, path)| statement.query_row([name, path], |row| row.get(0)))
+        .collect()
+}
+
+/// Hides everything in folders that are no longer configured.
+pub fn hide_other_folders(
+    connection: &Connection,
+    configured: &[i64],
+    now: i64,
+) -> rusqlite::Result<()> {
+    let ids = id_list(configured);
+    for table in ["tracks", "directories"] {
+        connection.execute(
+            &format!(
+                "UPDATE {table} SET missing_since = ?1
+                 WHERE missing_since IS NULL AND folder_id NOT IN ({ids})"
+            ),
+            [now],
+        )?;
+    }
+    Ok(())
+}
+
+/// A track as the scanner last saw its file.
+pub struct KnownTrack {
+    pub id: i64,
+    pub size: i64,
+    pub mtime: i64,
+    pub missing: bool,
+}
+
+pub fn known_tracks(
+    connection: &Connection,
+    folder_id: i64,
+) -> rusqlite::Result<HashMap<String, KnownTrack>> {
+    let mut statement = connection.prepare(
+        "SELECT path, id, size, mtime, missing_since IS NOT NULL FROM tracks WHERE folder_id = ?1",
+    )?;
+    let rows = statement.query_map([folder_id], |row| {
+        let track = KnownTrack {
+            id: row.get(1)?,
+            size: row.get(2)?,
+            mtime: row.get(3)?,
+            missing: row.get(4)?,
+        };
+        Ok((row.get(0)?, track))
+    })?;
+    rows.collect()
+}
+
+pub struct KnownDirectory {
+    pub id: i64,
+    pub cover: Option<(String, i64, i64)>,
+}
+
+pub fn known_directories(
+    connection: &Connection,
+    folder_id: i64,
+) -> rusqlite::Result<HashMap<String, KnownDirectory>> {
+    let mut statement = connection.prepare(
+        "SELECT path, id, cover_path, cover_size, cover_mtime FROM directories
+         WHERE folder_id = ?1",
+    )?;
+    let rows = statement.query_map([folder_id], |row| {
+        let cover = match (row.get(2)?, row.get(3)?, row.get(4)?) {
+            (Some(path), Some(size), Some(mtime)) => Some((path, size, mtime)),
+            _ => None,
+        };
+        let directory = KnownDirectory {
+            id: row.get(1)?,
+            cover,
+        };
+        Ok((row.get(0)?, directory))
+    })?;
+    rows.collect()
+}
+
+/// Creates the folder or shows it again. Returns its ID.
+pub fn upsert_directory(
+    connection: &Connection,
+    folder_id: i64,
+    path: &str,
+    name: &str,
+    parent_id: Option<i64>,
+) -> rusqlite::Result<i64> {
+    connection.query_row(
+        "INSERT INTO directories (folder_id, path, name, parent_id) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (folder_id, path) DO UPDATE
+             SET name = excluded.name, parent_id = excluded.parent_id, missing_since = NULL
+         RETURNING id",
+        params![folder_id, path, name, parent_id],
+        |row| row.get(0),
+    )
+}
+
+/// The cover image of a folder: path, size, modification time and artwork, or none.
+pub fn set_directory_cover(
+    connection: &Connection,
+    id: i64,
+    cover: Option<(&str, i64, i64, i64)>,
+) -> rusqlite::Result<()> {
+    let (path, size, mtime, artwork) = match cover {
+        Some((path, size, mtime, artwork)) => (Some(path), Some(size), Some(mtime), Some(artwork)),
+        None => (None, None, None, None),
+    };
+    connection.execute(
+        "UPDATE directories SET cover_path = ?2, cover_size = ?3, cover_mtime = ?4, artwork_id = ?5
+         WHERE id = ?1",
+        params![id, path, size, mtime, artwork],
+    )?;
+    Ok(())
+}
+
+pub fn hide_directories(connection: &Connection, ids: &[i64], now: i64) -> rusqlite::Result<()> {
+    connection.execute(
+        &format!(
+            "UPDATE directories SET missing_since = ?1
+             WHERE missing_since IS NULL AND id IN ({})",
+            id_list(ids)
+        ),
+        [now],
+    )?;
+    Ok(())
+}
+
+pub fn hide_tracks(connection: &Connection, ids: &[i64], now: i64) -> rusqlite::Result<()> {
+    connection.execute(
+        &format!(
+            "UPDATE tracks SET missing_since = ?1 WHERE missing_since IS NULL AND id IN ({})",
+            id_list(ids)
+        ),
+        [now],
+    )?;
+    Ok(())
+}
+
+/// A file that is back, unchanged, where it was.
+pub fn show_track(connection: &Connection, id: i64) -> rusqlite::Result<()> {
+    connection.execute("UPDATE tracks SET missing_since = NULL WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// A missing track with the same content, which a new path may be the new place of.
+pub fn find_moved(
+    connection: &Connection,
+    fingerprint: &[u8; 32],
+) -> rusqlite::Result<Option<i64>> {
+    connection
+        .query_row(
+            "SELECT id FROM tracks WHERE fingerprint = ?1 AND missing_since IS NOT NULL
+             ORDER BY id LIMIT 1",
+            [fingerprint],
+            |row| row.get(0),
+        )
+        .optional()
+}
+
+/// Stores an image by its content. Points the row at the latest place it was seen.
+pub fn upsert_artwork(
+    connection: &Connection,
+    image: &Image,
+    folder_id: i64,
+    path: &str,
+    embedded: bool,
+) -> rusqlite::Result<i64> {
+    connection.query_row(
+        "INSERT INTO artwork (hash, folder_id, path, embedded, mime_type) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (hash) DO UPDATE SET folder_id = excluded.folder_id, path = excluded.path,
+             embedded = excluded.embedded, mime_type = excluded.mime_type
+         RETURNING id",
+        params![image.hash, folder_id, path, embedded, image.mime_type],
+        |row| row.get(0),
+    )
+}
+
+/// Everything the scanner knows about one file.
+pub struct TrackRecord {
+    pub folder_id: i64,
+    pub directory_id: i64,
+    pub path: String,
+    pub size: i64,
+    pub mtime: i64,
+    pub fingerprint: [u8; 32],
+    pub title: String,
+    pub artists: Vec<String>,
+    pub artist_name: String,
+    pub album: AlbumRecord,
+    pub genres: Vec<String>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub year: Option<u16>,
+    pub duration_ms: i64,
+    pub bitrate: Option<u32>,
+    pub sample_rate: Option<u32>,
+    pub bit_depth: Option<u8>,
+    pub channels: Option<u8>,
+    pub suffix: String,
+    pub content_type: String,
+    pub musicbrainz_id: Option<String>,
+    pub picture: Option<Image>,
+}
+
+pub struct AlbumRecord {
+    pub group_key: String,
+    pub name: String,
+    pub artists: Vec<String>,
+    pub artist_name: String,
+    pub year: Option<u16>,
+    pub compilation: bool,
+    pub musicbrainz_id: Option<String>,
+}
+
+/// Inserts the track, or updates the one with this ID. Returns the ID.
+pub fn write_track(
+    connection: &Connection,
+    id: Option<i64>,
+    track: &TrackRecord,
+    now: i64,
+) -> rusqlite::Result<i64> {
+    let album_id = upsert_album(connection, &track.album, now)?;
+    let artwork_id = match &track.picture {
+        Some(image) => Some(upsert_artwork(
+            connection,
+            image,
+            track.folder_id,
+            &track.path,
+            true,
+        )?),
+        None => None,
+    };
+    // Without an ID, SQLite picks a new one.
+    let id: i64 = connection.query_row(
+        "INSERT INTO tracks (folder_id, directory_id, path, size, mtime, fingerprint, album_id,
+             title, sort_title, artist_name, track_number, disc_number, year, duration_ms,
+             bitrate, sample_rate, bit_depth, channels, suffix, content_type, musicbrainz_id,
+             artwork_id, created_at, updated_at, id, search_text)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+             ?18, ?19, ?20, ?21, ?22, ?23, ?23, ?24, ?25)
+         ON CONFLICT (id) DO UPDATE SET folder_id = excluded.folder_id,
+             directory_id = excluded.directory_id, path = excluded.path, size = excluded.size,
+             mtime = excluded.mtime, fingerprint = excluded.fingerprint,
+             album_id = excluded.album_id, title = excluded.title,
+             sort_title = excluded.sort_title, artist_name = excluded.artist_name,
+             track_number = excluded.track_number, disc_number = excluded.disc_number,
+             year = excluded.year, duration_ms = excluded.duration_ms,
+             bitrate = excluded.bitrate, sample_rate = excluded.sample_rate,
+             bit_depth = excluded.bit_depth, channels = excluded.channels,
+             suffix = excluded.suffix, content_type = excluded.content_type,
+             musicbrainz_id = excluded.musicbrainz_id, artwork_id = excluded.artwork_id,
+             updated_at = excluded.updated_at, search_text = excluded.search_text,
+             missing_since = NULL
+         RETURNING id",
+        params![
+            track.folder_id,
+            track.directory_id,
+            track.path,
+            track.size,
+            track.mtime,
+            track.fingerprint,
+            album_id,
+            track.title,
+            sort_name(&track.title),
+            track.artist_name,
+            track.track_number,
+            track.disc_number,
+            track.year,
+            track.duration_ms,
+            track.bitrate,
+            track.sample_rate,
+            track.bit_depth,
+            track.channels,
+            track.suffix,
+            track.content_type,
+            track.musicbrainz_id,
+            artwork_id,
+            now,
+            id,
+            fold(&format!(
+                "{} {} {} {}",
+                track.title,
+                track.artist_name,
+                track.artists.join(" "),
+                track.album.name
+            )),
+        ],
+        |row| row.get(0),
+    )?;
+
+    connection.execute("DELETE FROM track_artists WHERE track_id = ?1", [id])?;
+    for (position, name) in track.artists.iter().enumerate() {
+        let artist = upsert_artist(connection, name)?;
+        connection.execute(
+            "INSERT INTO track_artists (track_id, artist_id, role, position)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, artist, ROLE_ARTIST, position],
+        )?;
+    }
+    connection.execute("DELETE FROM track_genres WHERE track_id = ?1", [id])?;
+    for (position, name) in track.genres.iter().enumerate() {
+        let genre: i64 = connection.query_row(
+            "INSERT INTO genres (name) VALUES (?1)
+             ON CONFLICT (name) DO UPDATE SET name = excluded.name
+             RETURNING id",
+            [name],
+            |row| row.get(0),
+        )?;
+        connection.execute(
+            "INSERT INTO track_genres (track_id, genre_id, position) VALUES (?1, ?2, ?3)",
+            params![id, genre, position],
+        )?;
+    }
+    Ok(id)
+}
+
+/// Finds the album by its group key, and updates it from the track that was read last.
+fn upsert_album(connection: &Connection, album: &AlbumRecord, now: i64) -> rusqlite::Result<i64> {
+    let id: i64 = connection.query_row(
+        "INSERT INTO albums (group_key, name, sort_name, artist_name, year, compilation,
+             musicbrainz_id, created_at, search_text)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT (group_key) DO UPDATE SET name = excluded.name,
+             sort_name = excluded.sort_name, artist_name = excluded.artist_name,
+             year = excluded.year, compilation = excluded.compilation,
+             musicbrainz_id = excluded.musicbrainz_id, search_text = excluded.search_text
+         RETURNING id",
+        params![
+            album.group_key,
+            album.name,
+            sort_name(&album.name),
+            album.artist_name,
+            album.year,
+            album.compilation,
+            album.musicbrainz_id,
+            now,
+            fold(&format!("{} {}", album.name, album.artist_name)),
+        ],
+        |row| row.get(0),
+    )?;
+    connection.execute("DELETE FROM album_artists WHERE album_id = ?1", [id])?;
+    for (position, name) in album.artists.iter().enumerate() {
+        let artist = upsert_artist(connection, name)?;
+        connection.execute(
+            "INSERT INTO album_artists (album_id, artist_id, role, position)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, artist, ROLE_ALBUM_ARTIST, position],
+        )?;
+    }
+    Ok(id)
+}
+
+fn upsert_artist(connection: &Connection, name: &str) -> rusqlite::Result<i64> {
+    connection.query_row(
+        "INSERT INTO artists (name, sort_name, search_text) VALUES (?1, ?2, ?3)
+         ON CONFLICT (name) DO UPDATE SET sort_name = excluded.sort_name,
+             search_text = excluded.search_text
+         RETURNING id",
+        params![name, sort_name(name), fold(name)],
+        |row| row.get(0),
+    )
+}
+
+/// After a scan: chooses album covers, removes files missing for too long, and removes
+/// albums, artists, genres and images that nothing refers to any more.
+pub fn finish(connection: &Connection, now: i64) -> rusqlite::Result<()> {
+    connection.execute_batch(
+        "UPDATE albums SET artwork_id = (
+             SELECT coalesce(directories.artwork_id, tracks.artwork_id)
+             FROM tracks JOIN directories ON directories.id = tracks.directory_id
+             WHERE tracks.album_id = albums.id AND tracks.missing_since IS NULL
+             ORDER BY coalesce(directories.artwork_id, tracks.artwork_id) IS NULL,
+                 coalesce(tracks.disc_number, 0), coalesce(tracks.track_number, 0), tracks.path
+             LIMIT 1
+         );",
+    )?;
+    let limit = now - PURGE_AFTER;
+    connection.execute("DELETE FROM tracks WHERE missing_since <= ?1", [limit])?;
+    connection.execute(
+        "DELETE FROM directories WHERE missing_since <= ?1
+             AND NOT EXISTS (SELECT 1 FROM tracks WHERE tracks.directory_id = directories.id)",
+        [limit],
+    )?;
+    connection.execute_batch(
+        "UPDATE albums SET
+             song_count = (SELECT count(*) FROM tracks
+                 WHERE album_id = albums.id AND missing_since IS NULL),
+             duration_ms = (SELECT coalesce(sum(duration_ms), 0) FROM tracks
+                 WHERE album_id = albums.id AND missing_since IS NULL),
+             genre = (SELECT genres.name FROM tracks
+                 JOIN track_genres ON track_id = tracks.id JOIN genres ON genres.id = genre_id
+                 WHERE album_id = albums.id AND missing_since IS NULL
+                 ORDER BY coalesce(disc_number, 0), coalesce(track_number, 0), tracks.path,
+                     track_genres.position
+                 LIMIT 1);
+         UPDATE artists SET album_count = (SELECT count(DISTINCT album_id) FROM album_artists
+             JOIN albums ON albums.id = album_id
+             WHERE artist_id = artists.id AND albums.song_count > 0);
+         DELETE FROM albums WHERE NOT EXISTS
+             (SELECT 1 FROM tracks WHERE tracks.album_id = albums.id);
+         DELETE FROM artists WHERE
+             NOT EXISTS (SELECT 1 FROM track_artists WHERE artist_id = artists.id)
+             AND NOT EXISTS (SELECT 1 FROM album_artists WHERE artist_id = artists.id);
+         DELETE FROM genres WHERE NOT EXISTS
+             (SELECT 1 FROM track_genres WHERE genre_id = genres.id);
+         DELETE FROM artwork WHERE
+             NOT EXISTS (SELECT 1 FROM tracks WHERE artwork_id = artwork.id)
+             AND NOT EXISTS (SELECT 1 FROM albums WHERE artwork_id = artwork.id)
+             AND NOT EXISTS (SELECT 1 FROM directories WHERE artwork_id = artwork.id);",
+    )
+}
+
+/// Tracks that are not missing.
+pub fn count_tracks(connection: &Connection) -> rusqlite::Result<u64> {
+    connection.query_row(
+        "SELECT count(*) FROM tracks WHERE missing_since IS NULL",
+        [],
+        |row| row.get(0),
+    )
+}
+
+/// Files that failed to read, with the size and modification time they had then.
+pub fn unreadable_files(
+    connection: &Connection,
+    folder_id: i64,
+) -> rusqlite::Result<HashMap<String, (i64, i64)>> {
+    let mut statement = connection
+        .prepare("SELECT path, size, mtime FROM unreadable_files WHERE folder_id = ?1")?;
+    let rows = statement.query_map([folder_id], |row| {
+        Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
+    })?;
+    rows.collect()
+}
+
+/// Replaces the folder's list of files that failed to read.
+pub fn set_unreadable_files(
+    connection: &Connection,
+    folder_id: i64,
+    files: &[(String, i64, i64)],
+) -> rusqlite::Result<()> {
+    connection.execute(
+        "DELETE FROM unreadable_files WHERE folder_id = ?1",
+        [folder_id],
+    )?;
+    let mut statement = connection.prepare(
+        "INSERT INTO unreadable_files (folder_id, path, size, mtime) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for (path, size, mtime) in files {
+        statement.execute(params![folder_id, path, size, mtime])?;
+    }
+    Ok(())
+}
+
+/// IDs for an `IN (...)` list. They are numbers, so they need no quoting.
+fn id_list(ids: &[i64]) -> String {
+    ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+}

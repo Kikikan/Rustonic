@@ -15,14 +15,25 @@ use tempfile::TempDir;
 pub const PUBLIC_URL: &str = "http://localhost:4533";
 pub const CLIENT_SECRET: &str = "s3cret & more";
 
-/// A command for the server that uses the example configuration, with paths in `dir`.
+/// A command for the server that uses the example configuration, with paths in `dir`. The music
+/// folder is `dir/music`.
 pub fn command(dir: &TempDir) -> Command {
     let secret = dir.path().join("secret");
     fs::write(&secret, CLIENT_SECRET).unwrap();
+    // Music folders can only be set in the file.
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
+    let music = dir.path().join("music");
+    fs::create_dir_all(&music).unwrap();
+    let config = fs::read_to_string(example).unwrap().replace(
+        r#"path = "/music""#,
+        &format!("path = '{}'", music.display()),
+    );
+    let config_path = dir.path().join("config.toml");
+    fs::write(&config_path, config).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_Rustonic"));
     command
         .arg("--config")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml"))
+        .arg(config_path)
         .env("RUSTONIC_PUBLIC_URL", PUBLIC_URL)
         .env("RUSTONIC_LISTEN", "127.0.0.1:0")
         .env("RUSTONIC_DATA_DIR", dir.path().join("data"))
@@ -90,6 +101,10 @@ impl Server {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("`{text}` is missing from the log:\n{}", self.log());
+    }
+
+    pub fn music_dir(&self) -> std::path::PathBuf {
+        self.dir.path().join("music")
     }
 
     /// Where the database and its write-ahead log are.

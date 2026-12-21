@@ -1,6 +1,8 @@
 //! Database connections and migrations.
 
 pub mod api_keys;
+pub mod browse;
+pub mod library;
 pub mod sessions;
 pub mod users;
 
@@ -17,6 +19,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0001_init.sql"),
     include_str!("../../migrations/0002_sessions.sql"),
     include_str!("../../migrations/0003_api_keys.sql"),
+    include_str!("../../migrations/0004_library.sql"),
+    include_str!("../../migrations/0005_browse.sql"),
 ];
 
 const MAX_READERS: usize = 4;
@@ -116,6 +120,14 @@ impl Db {
     ) -> Result<T, DbError> {
         let inner = Arc::clone(&self.0);
         run_blocking(move || Ok(work(&mut lock(&inner.writer))?)).await
+    }
+
+    /// Like `write`, for work that already runs on a blocking thread, such as a scan.
+    pub fn write_blocking<T>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, DbError> {
+        Ok(work(&mut lock(&self.0.writer))?)
     }
 
     /// Reads from the database file and confirms that it has the schema this server expects.
