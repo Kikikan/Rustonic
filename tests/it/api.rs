@@ -266,12 +266,12 @@ async fn other_methods_answer_with_an_error() {
         let error = app.assert_error(method, &key, 50).await;
         assert_eq!(error["helpUrl"], HELP);
     }
-    for method in ["stream", "getVideos", "hls", "nothing"] {
+    for method in ["getVideos", "hls", "nothing"] {
         let error = app.assert_error(method, &key, 0).await;
         assert!(error["message"].as_str().unwrap().contains(method));
     }
     // The key is checked first.
-    app.assert_error("stream", "apiKey=rustonic_wrong", 44)
+    app.assert_error("getVideos", "apiKey=rustonic_wrong", 44)
         .await;
 }
 

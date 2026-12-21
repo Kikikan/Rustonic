@@ -9,6 +9,7 @@ mod params;
 mod response;
 mod scanning;
 mod search;
+mod streaming;
 mod system;
 mod users;
 
@@ -55,12 +56,17 @@ async fn handle(
         Err(error) => return render(&error.response(), &Format::Xml),
     };
     let params = Params::parse(parts.uri.query(), form.as_deref());
-    let format = match format(&params) {
-        Ok(format) => format,
-        Err(error) => return render(&error.response(), &Format::Json),
-    };
     let method = method.strip_suffix(".view").unwrap_or(&method);
-
+    let original = matches!(method, "stream" | "download");
+    // The binary media endpoints specify XML for errors, independent of f.
+    let format = if original {
+        Format::Xml
+    } else {
+        match format(&params) {
+            Ok(format) => format,
+            Err(error) => return render(&error.response(), &Format::Json),
+        }
+    };
     // Clients ask for this before they know how to sign in.
     if method == "getOpenSubsonicExtensions" {
         return render(&system::extensions(EXTENSIONS), &format);
@@ -78,6 +84,11 @@ async fn handle(
             return (StatusCode::TOO_MANY_REQUESTS, retry, response).into_response();
         }
     };
+    if original {
+        return streaming::original(&state, &user, &params, parts, method == "download")
+            .await
+            .unwrap_or_else(|error| render(&error.response(), &format));
+    }
     if matches!(method, "getCoverArt" | "getAvatar") {
         let result = match method {
             "getCoverArt" => media::get_cover_art(&state, &params).await,

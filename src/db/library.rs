@@ -7,6 +7,31 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::library::names::{fold, sort_name};
 use crate::library::tags::Image;
 
+/// The disk location and media type of a track that is visible in the library.
+pub struct OriginalTrack {
+    pub folder: String,
+    pub path: String,
+    pub content_type: String,
+}
+
+pub fn original_track(connection: &Connection, id: i64) -> rusqlite::Result<Option<OriginalTrack>> {
+    connection
+        .query_row(
+            "SELECT music_folders.path, tracks.path, tracks.content_type
+             FROM tracks JOIN music_folders ON music_folders.id = tracks.folder_id
+             WHERE tracks.id = ?1 AND tracks.missing_since IS NULL",
+            [id],
+            |row| {
+                Ok(OriginalTrack {
+                    folder: row.get(0)?,
+                    path: row.get(1)?,
+                    content_type: row.get(2)?,
+                })
+            },
+        )
+        .optional()
+}
+
 /// Missing files are removed after this many seconds, 30 days.
 pub const PURGE_AFTER: i64 = 30 * 24 * 60 * 60;
 

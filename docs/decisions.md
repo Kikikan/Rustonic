@@ -90,3 +90,9 @@ Choices made along the way that the plan leaves open, or where it was not follow
 - **New crates.** `image` resizes covers, and `jsonschema` is used by the tests only.
 - **MusicBrainz IDs in MP3 files** are also read from ID3 frames with the Vorbis names `MUSICBRAINZ_ALBUMID` and `MUSICBRAINZ_TRACKID`, which ffmpeg writes when it converts a FLAC file. Without them such an MP3 became an album of its own next to the FLAC album. lofty only knows the names MusicBrainz Picard writes, such as `MusicBrainz Album Id`.
 - **Speed.** With a release build on Windows and 20,000 tracks by 500 artists, `getArtists` took about 1 ms, searches 6 to 10 ms, a page of 500 songs from `search3` 40 ms, and the other lists between 1 and 25 ms.
+
+## Milestone 6
+
+- Both media endpoints serve the original bytes with the catalogue's audio type. `download` marks the response as an attachment. The stream options for bitrate, format and offset have no effect until milestone 9.
+- `stream` and `download` return XML for Subsonic errors, regardless of `f`, as the endpoint docs specify. A range failure uses HTTP 416 and reports the file length in `Content-Range`. [Stream](https://opensubsonic.github.io/docs/endpoints/stream/) [Download](https://opensubsonic.github.io/docs/endpoints/download/)
+- `tower-http` serves single byte ranges on GET. A request for multiple ranges, an unknown range unit, or a request with `If-Range` gets the whole representation. HEAD returns the full file's headers without a body. Form POST also returns the full file. [HTTP range semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2)

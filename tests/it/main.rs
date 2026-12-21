@@ -11,3 +11,4 @@ mod provider;
 mod schema;
 mod sign_in;
 mod startup;
+mod streaming;

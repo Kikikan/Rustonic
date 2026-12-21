@@ -92,6 +92,11 @@ impl Server {
         self.log.lock().unwrap().clone()
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn pid(&self) -> u32 {
+        self.process.id()
+    }
+
     /// Waits for a text, because the log arrives a moment after the response.
     pub fn assert_logged(&self, text: &str) {
         for _ in 0..50 {
