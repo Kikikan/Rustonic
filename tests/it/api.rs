@@ -255,6 +255,7 @@ async fn extensions_are_listed_without_signing_in() {
             "formPost",
             "indexBasedQueue",
             "playbackReport",
+            "songLyrics",
             "topSongsByArtistId",
             "transcodeOffset",
             "transcoding"

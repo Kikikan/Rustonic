@@ -374,16 +374,27 @@ pub fn record(
         tags.artists
     };
     let artist_name = tags.artist_display.unwrap_or_else(|| artists.join(", "));
+    // IDs belong to names by their place, so both lists must be as long as each other.
+    let matching = |ids: Vec<String>, names: &[String]| {
+        if ids.len() == names.len() {
+            ids
+        } else {
+            Vec::new()
+        }
+    };
+    let artist_ids = matching(tags.artist_ids, &artists);
 
-    let (album_artists, album_artist_name) = if !tags.album_artists.is_empty() {
+    let (album_artists, album_artist_ids, album_artist_name) = if !tags.album_artists.is_empty() {
         let name = tags
             .album_artist_display
             .unwrap_or_else(|| tags.album_artists.join(", "));
-        (tags.album_artists, name)
+        let ids = matching(tags.album_artist_ids, &tags.album_artists);
+        (tags.album_artists, ids, name)
     } else if tags.compilation {
-        (vec![VARIOUS_ARTISTS.to_owned()], VARIOUS_ARTISTS.to_owned())
+        let various = VARIOUS_ARTISTS.to_owned();
+        (vec![various.clone()], Vec::new(), various)
     } else {
-        (artists.clone(), artist_name.clone())
+        (artists.clone(), artist_ids.clone(), artist_name.clone())
     };
     let album_name = tags.album.unwrap_or_else(|| UNKNOWN_ALBUM.to_owned());
     let group_key = match &tags.release_id {
@@ -405,11 +416,13 @@ pub fn record(
         fingerprint,
         title: tags.title.unwrap_or_else(|| stem.to_owned()),
         artists,
+        artist_ids,
         artist_name,
         album: AlbumRecord {
             group_key,
             name: album_name,
             artists: album_artists,
+            artist_ids: album_artist_ids,
             artist_name: album_artist_name,
             year: tags.year,
             compilation: tags.compilation,

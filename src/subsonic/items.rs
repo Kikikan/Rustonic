@@ -13,6 +13,7 @@ pub const ALBUM: &str = "al-";
 pub const TRACK: &str = "tr-";
 pub const DIRECTORY: &str = "dir-";
 pub const ARTWORK: &str = "ca-";
+pub const RADIO: &str = "ir-";
 
 pub fn id(prefix: &str, number: i64) -> String {
     format!("{prefix}{number}")

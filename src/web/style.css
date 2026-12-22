@@ -59,6 +59,18 @@ form.inline input {
     flex: 1 1 12rem;
 }
 
+form.station {
+    display: grid;
+    gap: 0.5rem;
+    margin-bottom: 1.5rem;
+}
+
+form.station input {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+}
+
 .notice {
     padding: 0.5rem 0.75rem;
     border-left: 0.25rem solid currentColor;

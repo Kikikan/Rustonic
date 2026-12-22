@@ -6,9 +6,12 @@
 mod api;
 mod browse;
 mod harness;
+mod info;
 mod library;
+mod lyrics;
 mod personal;
 mod provider;
+mod radio;
 mod schema;
 mod scim;
 mod sign_in;

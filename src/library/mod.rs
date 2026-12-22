@@ -1,6 +1,7 @@
 //! The shared library: scanning, change detection and folder watching.
 
 pub mod covers;
+pub mod lyrics;
 pub mod names;
 mod scan;
 pub mod tags;

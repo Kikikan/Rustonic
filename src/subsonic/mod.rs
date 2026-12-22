@@ -2,11 +2,14 @@
 
 mod browse;
 mod error;
+mod info;
 mod items;
 mod lists;
+mod lyrics;
 pub mod media;
 mod params;
 mod personal;
+mod radio;
 mod response;
 mod scanning;
 mod search;
@@ -42,6 +45,7 @@ const EXTENSIONS: &[(&str, &[i64])] = &[
     ("formPost", &[1]),
     ("indexBasedQueue", &[1]),
     ("playbackReport", &[1]),
+    ("songLyrics", &[1]),
     ("topSongsByArtistId", &[1]),
     ("transcodeOffset", &[1]),
     ("transcoding", &[1]),
@@ -194,6 +198,15 @@ async fn call(
         "createBookmark" | "deleteBookmark" => {
             personal::bookmark(state, user, params, method == "createBookmark").await
         }
+        "getArtistInfo" => info::artist(state, params, "artistInfo").await,
+        "getArtistInfo2" => info::artist(state, params, "artistInfo2").await,
+        "getAlbumInfo" | "getAlbumInfo2" => info::album(state, params).await,
+        "getLyrics" => lyrics::get_lyrics(state, params).await,
+        "getLyricsBySongId" => lyrics::get_lyrics_by_song_id(state, params).await,
+        "getInternetRadioStations" => radio::get_stations(state).await,
+        "createInternetRadioStation" => radio::create_station(state, user, params).await,
+        "updateInternetRadioStation" => radio::update_station(state, user, params).await,
+        "deleteInternetRadioStation" => radio::delete_station(state, user, params).await,
         _ if ACCOUNT_METHODS.contains(&method) => Err(ApiError::not_allowed(
             "Accounts are managed by the identity provider.",
         )

@@ -53,6 +53,8 @@ impl From<f64> for Value {
 
 enum Child {
     One(Element),
+    /// An element with only text in XML, a plain value in JSON.
+    Field(Value),
     /// Repeated elements in XML, an array in JSON. Empty stays `[]` in JSON.
     List(Vec<Element>),
     /// Repeated elements with text in XML, an array of values in JSON.
@@ -83,6 +85,11 @@ impl Element {
             Some(value) => self.attribute(name, value),
             None => self,
         }
+    }
+
+    pub fn field(mut self, name: &'static str, value: impl Into<Value>) -> Self {
+        self.children.push((name, Child::Field(value.into())));
+        self
     }
 
     pub fn child(mut self, name: &'static str, element: Element) -> Self {
@@ -191,6 +198,7 @@ impl Serialize for Element {
         for (name, child) in &self.children {
             match child {
                 Child::One(element) => map.serialize_entry(name, element)?,
+                Child::Field(value) => map.serialize_entry(name, value)?,
                 Child::List(elements) => map.serialize_entry(name, &Seq(elements))?,
                 Child::Values(values) => map.serialize_entry(name, &Seq(values))?,
             }
@@ -233,6 +241,11 @@ fn write_xml(out: &mut String, name: &str, element: &Element, namespace: Option<
     for (child_name, child) in &element.children {
         match child {
             Child::One(child) => write_xml(out, child_name, child, None),
+            Child::Field(value) => {
+                let _ = write!(out, "<{child_name}>");
+                escape(out, &xml_text(value));
+                let _ = write!(out, "</{child_name}>");
+            }
             Child::List(children) => {
                 for child in children {
                     write_xml(out, child_name, child, None);

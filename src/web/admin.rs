@@ -1,13 +1,16 @@
 use askama::Template;
+use axum::Form;
 use axum::Router;
 use axum::extract::{FromRequestParts, Path, State};
 use axum::http::{StatusCode, request::Parts};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use serde::Deserialize;
 
 use crate::AppState;
 use crate::auth::CurrentUser;
-use crate::db::{scim, users};
+use crate::db::{DbError, radio, scim, users};
+use crate::radio::{MAX_NAME_LENGTH, MAX_URL_LENGTH, Station};
 use crate::time::date_time;
 
 use super::{error_page, internal_error, page};
@@ -18,6 +21,9 @@ pub fn router() -> Router<AppState> {
         .route("/admin/scan", post(scan))
         .route("/admin/users/{id}/disable", post(disable))
         .route("/admin/users/{id}/enable", post(enable))
+        .route("/admin/radio", post(add_station))
+        .route("/admin/radio/{id}", post(change_station))
+        .route("/admin/radio/{id}/delete", post(delete_station))
 }
 
 struct Admin(i64);
@@ -43,6 +49,9 @@ struct AdminPage {
     denied: Option<String>,
     scim_enabled: bool,
     last_request: Option<String>,
+    stations: Vec<(i64, Station)>,
+    max_name_length: usize,
+    max_url_length: usize,
 }
 
 struct Account {
@@ -68,10 +77,10 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
             } else {
                 None
             };
-            Ok((users, last))
+            Ok((users, last, radio::list(connection)?))
         })
         .await;
-    let (accounts, last) = match stored {
+    let (accounts, last, stations) = match stored {
         Ok(value) => value,
         Err(error) => return internal_error(&error),
     };
@@ -115,6 +124,9 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
             denied: state.library.denied(),
             scim_enabled,
             last_request: last.map(date_time),
+            stations,
+            max_name_length: MAX_NAME_LENGTH,
+            max_url_length: MAX_URL_LENGTH,
         },
     )
 }
@@ -157,6 +169,78 @@ async fn change_access(state: &AppState, actor: i64, id: i64, disable: bool) -> 
             StatusCode::NOT_FOUND,
             "User not found",
             "This user is no longer available.",
+        ),
+        Err(error) => internal_error(&error),
+    }
+}
+
+#[derive(Deserialize)]
+struct StationForm {
+    name: String,
+    stream_url: String,
+    homepage_url: String,
+}
+
+impl StationForm {
+    fn check(&self) -> Result<Station, Response> {
+        Station::new(&self.name, &self.stream_url, &self.homepage_url)
+            .map_err(|problem| error_page(StatusCode::BAD_REQUEST, "Station not saved", &problem))
+    }
+}
+
+async fn add_station(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Form(form): Form<StationForm>,
+) -> Response {
+    let station = match form.check() {
+        Ok(station) => station,
+        Err(response) => return response,
+    };
+    let created = state
+        .db
+        .write(move |connection| radio::create(connection, &station))
+        .await;
+    station_saved(created.map(|()| true))
+}
+
+async fn change_station(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(id): Path<i64>,
+    Form(form): Form<StationForm>,
+) -> Response {
+    let station = match form.check() {
+        Ok(station) => station,
+        Err(response) => return response,
+    };
+    let changed = state
+        .db
+        .write(move |connection| radio::update(connection, id, &station, false))
+        .await;
+    station_saved(changed)
+}
+
+async fn delete_station(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(id): Path<i64>,
+) -> Response {
+    let deleted = state
+        .db
+        .write(move |connection| radio::delete(connection, id))
+        .await;
+    station_saved(deleted)
+}
+
+/// `found` says whether the station exists.
+fn station_saved(found: Result<bool, DbError>) -> Response {
+    match found {
+        Ok(true) => Redirect::to("/admin").into_response(),
+        Ok(false) => error_page(
+            StatusCode::NOT_FOUND,
+            "Station not found",
+            "This station is no longer available.",
         ),
         Err(error) => internal_error(&error),
     }

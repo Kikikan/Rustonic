@@ -2,13 +2,13 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::personal::Media;
 use crate::library::names::{fold, sort_name};
 use crate::library::tags::Image;
 
-/// The disk location and audio properties of a track that is visible in the library.
+/// The names, disk location and audio properties of a track that is visible in the library.
 pub struct OriginalTrack {
     pub folder: String,
     pub path: String,
@@ -22,33 +22,72 @@ pub struct OriginalTrack {
     /// These two change when the file's content does.
     pub mtime: i64,
     pub fingerprint: Vec<u8>,
+    pub title: String,
+    /// The artists as written in the tags, for display.
+    pub artist_name: String,
+    pub artists: Vec<String>,
+}
+
+const ORIGINAL_TRACK: &str = "SELECT music_folders.path, tracks.path, content_type, suffix,
+        duration_ms, bitrate, sample_rate, bit_depth, channels, mtime, fingerprint, title,
+        artist_name,
+        (SELECT group_concat(artists.name, char(31)) FROM track_artists
+         JOIN artists ON artists.id = artist_id WHERE track_id = tracks.id)
+    FROM tracks JOIN music_folders ON music_folders.id = tracks.folder_id
+    WHERE tracks.missing_since IS NULL";
+
+impl OriginalTrack {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let artists: Option<String> = row.get(13)?;
+        Ok(Self {
+            folder: row.get(0)?,
+            path: row.get(1)?,
+            content_type: row.get(2)?,
+            suffix: row.get(3)?,
+            duration_ms: row.get(4)?,
+            bitrate: row.get(5)?,
+            sample_rate: row.get(6)?,
+            bit_depth: row.get(7)?,
+            channels: row.get(8)?,
+            mtime: row.get(9)?,
+            fingerprint: row.get(10)?,
+            title: row.get(11)?,
+            artist_name: row.get(12)?,
+            artists: artists
+                .unwrap_or_default()
+                .split('\u{1f}')
+                .map(str::to_owned)
+                .collect(),
+        })
+    }
 }
 
 pub fn original_track(connection: &Connection, id: i64) -> rusqlite::Result<Option<OriginalTrack>> {
     connection
         .query_row(
-            "SELECT music_folders.path, tracks.path, content_type, suffix, duration_ms, bitrate,
-                 sample_rate, bit_depth, channels, mtime, fingerprint
-             FROM tracks JOIN music_folders ON music_folders.id = tracks.folder_id
-             WHERE tracks.id = ?1 AND tracks.missing_since IS NULL",
+            &format!("{ORIGINAL_TRACK} AND tracks.id = ?1"),
             [id],
-            |row| {
-                Ok(OriginalTrack {
-                    folder: row.get(0)?,
-                    path: row.get(1)?,
-                    content_type: row.get(2)?,
-                    suffix: row.get(3)?,
-                    duration_ms: row.get(4)?,
-                    bitrate: row.get(5)?,
-                    sample_rate: row.get(6)?,
-                    bit_depth: row.get(7)?,
-                    channels: row.get(8)?,
-                    mtime: row.get(9)?,
-                    fingerprint: row.get(10)?,
-                })
-            },
+            OriginalTrack::from_row,
         )
         .optional()
+}
+
+/// Tracks with exactly this title, which must be folded.
+pub fn tracks_with_title(
+    connection: &Connection,
+    title: &str,
+) -> rusqlite::Result<Vec<OriginalTrack>> {
+    // The search text begins with the title. What follows it is checked below.
+    let mut statement = connection.prepare(&format!(
+        "{ORIGINAL_TRACK} AND substr(search_text, 1, length(?1)) = ?1 ORDER BY tracks.id"
+    ))?;
+    let rows = statement.query_map([title], OriginalTrack::from_row)?;
+    rows.filter(|track| {
+        track
+            .as_ref()
+            .map_or(true, |track| fold(track.title.trim()) == title)
+    })
+    .collect()
 }
 
 /// Missing files are removed after this many seconds, 30 days.
@@ -255,6 +294,8 @@ pub struct TrackRecord {
     pub fingerprint: [u8; 32],
     pub title: String,
     pub artists: Vec<String>,
+    /// The MusicBrainz ID of each artist, or nothing if the tags do not say which is whose.
+    pub artist_ids: Vec<String>,
     pub artist_name: String,
     pub album: AlbumRecord,
     pub genres: Vec<String>,
@@ -276,6 +317,7 @@ pub struct AlbumRecord {
     pub group_key: String,
     pub name: String,
     pub artists: Vec<String>,
+    pub artist_ids: Vec<String>,
     pub artist_name: String,
     pub year: Option<u16>,
     pub compilation: bool,
@@ -373,7 +415,7 @@ pub fn write_track(
 
     connection.execute("DELETE FROM track_artists WHERE track_id = ?1", [id])?;
     for (position, name) in track.artists.iter().enumerate() {
-        let artist = upsert_artist(connection, name)?;
+        let artist = upsert_artist(connection, name, track.artist_ids.get(position))?;
         connection.execute(
             "INSERT INTO track_artists (track_id, artist_id, role, position)
              VALUES (?1, ?2, ?3, ?4)",
@@ -497,7 +539,7 @@ fn upsert_album(connection: &Connection, album: &AlbumRecord, now: i64) -> rusql
     )?;
     connection.execute("DELETE FROM album_artists WHERE album_id = ?1", [id])?;
     for (position, name) in album.artists.iter().enumerate() {
-        let artist = upsert_artist(connection, name)?;
+        let artist = upsert_artist(connection, name, album.artist_ids.get(position))?;
         connection.execute(
             "INSERT INTO album_artists (album_id, artist_id, role, position)
              VALUES (?1, ?2, ?3, ?4)",
@@ -507,13 +549,20 @@ fn upsert_album(connection: &Connection, album: &AlbumRecord, now: i64) -> rusql
     Ok(id)
 }
 
-fn upsert_artist(connection: &Connection, name: &str) -> rusqlite::Result<i64> {
+/// A file without the artist's MusicBrainz ID keeps the one that another file gave.
+fn upsert_artist(
+    connection: &Connection,
+    name: &str,
+    musicbrainz_id: Option<&String>,
+) -> rusqlite::Result<i64> {
     connection.query_row(
-        "INSERT INTO artists (name, sort_name, search_text) VALUES (?1, ?2, ?3)
+        "INSERT INTO artists (name, sort_name, search_text, musicbrainz_id)
+         VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (name) DO UPDATE SET sort_name = excluded.sort_name,
-             search_text = excluded.search_text
+             search_text = excluded.search_text,
+             musicbrainz_id = coalesce(excluded.musicbrainz_id, artists.musicbrainz_id)
          RETURNING id",
-        params![name, sort_name(name), fold(name)],
+        params![name, sort_name(name), fold(name), musicbrainz_id],
         |row| row.get(0),
     )
 }

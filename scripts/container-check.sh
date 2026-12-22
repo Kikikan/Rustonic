@@ -150,7 +150,8 @@ key=rustonic_container-check
 hash=$(printf %s "$key" | sha256sum | cut -d ' ' -f 1)
 as_root "$image" "ffmpeg -v error -f lavfi -i sine=duration=120:sample_rate=192000 /music/large.wav \
     && ffmpeg -v error -f lavfi -i sine=duration=5400:sample_rate=8000 -c:a pcm_u8 /music/long.wav \
-    && ffmpeg -v error -f lavfi -i sine=duration=1 /music/private.wav && chmod 600 /music/private.wav"
+    && ffmpeg -v error -f lavfi -i sine=duration=1 /music/private.wav && chmod 600 /music/private.wav \
+    && echo '[00:01.00]Hello' > /music/large.lrc && chmod 600 /music/large.lrc"
 as_root "$(sed -n 's/^FROM //p' Containerfile | tail -n 1)" "apk add --no-cache sqlite >/dev/null \
     && sqlite3 /data/rustonic.db \"
         INSERT INTO users (id, issuer, subject, username, display_name, created_at)
@@ -166,6 +167,16 @@ pass "a song without permissions is explained in the log"
 large=$(song large)
 long=$(song long)
 [ -n "$large" ] && [ -n "$long" ] || fail "the songs are not in the library"
+
+rest "getLyricsBySongId?id=$large" | grep -q "no permission" \
+    || fail "the app is not told that the lyrics may not be read"
+logged "cannot read the lyrics in /music/large.lrc: PERMISSION DENIED.*mode 600" \
+    || fail "the log does not explain that the lyrics may not be read"
+as_root "$image" "chmod 644 /music/large.lrc"
+rest "getLyricsBySongId?id=$large" | grep -q '<line start="1000">Hello</line>' \
+    || fail "the lyrics are not shown"
+pass "lyrics are read, and a missing permission is explained"
+
 for conversion in mp3:0:120 mp3:100:20 opus:0:120 opus:100:20; do
     IFS=: read -r format offset length <<< "$conversion"
     file=/cache/converted.$format

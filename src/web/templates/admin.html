@@ -48,4 +48,25 @@
 {% endfor %}
 </tbody>
 </table>
+
+<h2>Internet radio</h2>
+<p>Everyone sees these stations in their music apps. The apps play the stream address directly.</p>
+{% for (id, station) in stations %}
+<form method="post" action="/admin/radio/{{ id }}" class="station">
+<label>Name <input name="name" value="{{ station.name }}" required maxlength="{{ max_name_length }}"></label>
+<label>Stream address <input name="stream_url" type="url" value="{{ station.stream_url }}" required maxlength="{{ max_url_length }}"></label>
+<label>Homepage, optional <input name="homepage_url" type="url" value="{{ station.homepage_url.as_deref().unwrap_or_default() }}" maxlength="{{ max_url_length }}"></label>
+<div>
+<button>Save</button>
+<button formaction="/admin/radio/{{ id }}/delete" formnovalidate>Delete</button>
+</div>
+</form>
+{% endfor %}
+<h3>Add a station</h3>
+<form method="post" action="/admin/radio" class="station">
+<label>Name <input name="name" required maxlength="{{ max_name_length }}"></label>
+<label>Stream address <input name="stream_url" type="url" required maxlength="{{ max_url_length }}" placeholder="https://radio.example.com/live.mp3"></label>
+<label>Homepage, optional <input name="homepage_url" type="url" maxlength="{{ max_url_length }}"></label>
+<div><button>Add station</button></div>
+</form>
 {% endblock %}

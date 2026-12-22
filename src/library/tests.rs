@@ -685,3 +685,40 @@ fn a_stop_request_ends_the_scan_early() {
     assert!(report.interrupted);
     assert_eq!(library.visible_tracks(), 0);
 }
+
+#[test]
+fn artists_get_their_musicbrainz_ids() {
+    const ANN: &str = "11111111-1111-1111-1111-111111111111";
+    const BOB: &str = "22222222-2222-2222-2222-222222222222";
+    let library = Library::new();
+    for format in FORMATS.iter().filter(|&&format| format != "m4a") {
+        library.add(&format!("{format}.{format}"), format, |tag| {
+            basic("Song", &format!("Ann {format}"), "Album")(tag);
+            push(tag, ItemKey::MusicBrainzArtistId, ANN);
+        });
+    }
+    // Two IDs for one name: it is unclear whose they are.
+    library.add("both.flac", "flac", |tag| {
+        basic("Both", "Ann & Bob", "Album")(tag);
+        push(tag, ItemKey::MusicBrainzArtistId, ANN);
+        push(tag, ItemKey::MusicBrainzArtistId, BOB);
+    });
+    // A file without an ID does not remove the one another file gave.
+    library.add("z.flac", "flac", basic("Later", "Ann flac", "Other"));
+    library.scan();
+
+    let ids: Vec<(String, Option<String>)> = library
+        .db
+        .write_blocking(|connection| {
+            let mut statement =
+                connection.prepare("SELECT name, musicbrainz_id FROM artists ORDER BY name")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect()
+        })
+        .unwrap();
+    assert_eq!(ids.len(), 5, "{ids:?}");
+    for (name, id) in ids {
+        let expected = (name != "Ann & Bob").then_some(ANN);
+        assert_eq!(id.as_deref(), expected, "{name}");
+    }
+}

@@ -49,6 +49,9 @@ pub struct Tags {
     pub album: Option<String>,
     pub album_artists: Vec<String>,
     pub album_artist_display: Option<String>,
+    /// MusicBrainz IDs of the artists and album artists, in their order.
+    pub artist_ids: Vec<String>,
+    pub album_artist_ids: Vec<String>,
     pub track: Option<u32>,
     pub disc: Option<u32>,
     pub year: Option<u16>,
@@ -164,6 +167,12 @@ pub fn read(path: &Path) -> Result<Tags, lofty::error::FileParseError> {
     }
     tags.release_id = tags.release_id.or(ids.release);
     tags.recording_id = tags.recording_id.or(ids.recording);
+    if tags.artist_ids.is_empty() {
+        tags.artist_ids = ids.artists;
+    }
+    if tags.album_artist_ids.is_empty() {
+        tags.album_artist_ids = ids.album_artists;
+    }
     Ok(tags)
 }
 
@@ -174,6 +183,8 @@ pub fn read(path: &Path) -> Result<Tags, lofty::error::FileParseError> {
 struct MusicBrainzIds {
     release: Option<String>,
     recording: Option<String>,
+    artists: Vec<String>,
+    album_artists: Vec<String>,
 }
 
 impl MusicBrainzIds {
@@ -182,6 +193,8 @@ impl MusicBrainzIds {
         Self {
             release: text("MUSICBRAINZ_ALBUMID"),
             recording: text("MUSICBRAINZ_TRACKID"),
+            artists: musicbrainz_ids(tag.get_user_text("MUSICBRAINZ_ARTISTID")),
+            album_artists: musicbrainz_ids(tag.get_user_text("MUSICBRAINZ_ALBUMARTISTID")),
         }
     }
 }
@@ -212,6 +225,8 @@ fn read_tag(tag: &Tag, tags: &mut Tags) {
         .is_some_and(|flag| matches!(flag.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
     tags.release_id = text(ItemKey::MusicBrainzReleaseId);
     tags.recording_id = text(ItemKey::MusicBrainzRecordingId);
+    tags.artist_ids = musicbrainz_ids(tag.get_strings(ItemKey::MusicBrainzArtistId));
+    tags.album_artist_ids = musicbrainz_ids(tag.get_strings(ItemKey::MusicBrainzReleaseArtistId));
 
     let pictures = tag.pictures();
     let cover = pictures
@@ -222,6 +237,29 @@ fn read_tag(tag: &Tag, tags: &mut Tags) {
     tags.picture = cover
         .filter_map(|picture| Image::from_bytes(picture.data()))
         .next();
+}
+
+/// The IDs in one or several values, in lower case. Some formats join several into one value.
+/// If one is not an ID, their order cannot be trusted, so there are none.
+fn musicbrainz_ids<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let ids: Vec<String> = values
+        .into_iter()
+        .flat_map(|value| value.split(['/', ';', '\0']))
+        .filter_map(clean)
+        .map(|id| id.to_ascii_lowercase())
+        .collect();
+    let valid = |id: &String| {
+        id.len() == 36
+            && id.bytes().enumerate().all(|(n, byte)| match n {
+                8 | 13 | 18 | 23 => byte == b'-',
+                _ => byte.is_ascii_hexdigit(),
+            })
+    };
+    if ids.iter().all(valid) {
+        ids
+    } else {
+        Vec::new()
+    }
 }
 
 /// Trimmed, and `None` if nothing is left.
@@ -288,6 +326,18 @@ mod tests {
         assert_eq!(year("99"), None);
         assert_eq!(year("abcd"), None);
         assert_eq!(year("２０２４"), None);
+    }
+
+    #[test]
+    fn musicbrainz_ids_are_split_and_checked() {
+        let a = "0a1b2c3d-0000-1111-2222-333344445555";
+        let b = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+        assert_eq!(musicbrainz_ids([a, b]), [a, b]);
+        let joined = format!("{}/ {b}\0", a.to_uppercase());
+        assert_eq!(musicbrainz_ids([joined.as_str()]), [a, b]);
+        for bad in ["x", "0a1b2c3d000011112222333344445555", &a[1..]] {
+            assert!(musicbrainz_ids([a, bad]).is_empty(), "{bad}");
+        }
     }
 
     #[test]

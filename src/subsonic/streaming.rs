@@ -110,7 +110,7 @@ pub async fn media(state: &AppState, params: &Params) -> Result<OriginalTrack, A
     }
 }
 
-async fn track(state: &AppState, id: &str) -> Result<OriginalTrack, ApiError> {
+pub async fn track(state: &AppState, id: &str) -> Result<OriginalTrack, ApiError> {
     let id = parse(id, TRACK).ok_or_else(|| not_found("Song"))?;
     read(state, move |connection| {
         library::original_track(connection, id)
@@ -119,7 +119,7 @@ async fn track(state: &AppState, id: &str) -> Result<OriginalTrack, ApiError> {
     .ok_or_else(|| not_found("Song"))
 }
 
-fn location(track: &OriginalTrack) -> PathBuf {
+pub fn location(track: &OriginalTrack) -> PathBuf {
     Path::new(&track.folder).join(&track.path)
 }
 

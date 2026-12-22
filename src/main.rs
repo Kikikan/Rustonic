@@ -6,6 +6,7 @@ mod config;
 mod db;
 mod health;
 mod library;
+mod radio;
 mod scim;
 mod subsonic;
 mod time;
