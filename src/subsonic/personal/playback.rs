@@ -1,5 +1,8 @@
+use rusqlite::Connection;
+
 use crate::AppState;
 use crate::auth::{now_millis, rest::RestUser};
+use crate::db::listenbrainz;
 use crate::db::personal::{count_play, playback as db, track_duration};
 
 use super::super::error::ApiError;
@@ -9,6 +12,8 @@ use super::super::response::{Element, envelope};
 use super::{known_tracks, required_number, snapshot, track_id, track_ids, tracks_by_id, write};
 
 const STALE_GRACE_MS: i64 = 30 * 60 * 1000;
+/// Apps may send older notices of what plays after they were offline.
+const PLAYING_NOW_AGE_MS: i64 = 10 * 60 * 1000;
 
 fn player(user: &RestUser, params: &Params) -> db::Player {
     db::Player {
@@ -44,12 +49,20 @@ pub async fn scrobble(
     }
     let submission = params.boolean("submission")?.unwrap_or(true);
     let player = player(user, params);
-    write(state, move |connection| {
+    let (user, player_name) = (player.user, player.name.clone());
+    let (answer, started) = write(state, move |connection| {
         let known = known_tracks(connection, &tracks)?;
         if !known.contains(&true) {
             return Ok(Err(not_found("Song")));
         }
         let now = now_millis();
+        // Without a time, the app has reported when the song started, or it starts to count now.
+        let started = match tracks.as_slice() {
+            [track] if submission && times.is_empty() => {
+                notice(connection, &player, *track, now)?.unwrap_or(now)
+            }
+            _ => now,
+        };
         let mut latest = None;
         for (index, track) in tracks.into_iter().enumerate() {
             if !known[index] {
@@ -58,6 +71,8 @@ pub async fn scrobble(
             let time = times.get(index).copied().unwrap_or(now).min(now);
             if submission {
                 count_play(connection, player.user, track, time / 1000)?;
+                let listened_at = times.get(index).map_or(started, |_| time) / 1000;
+                listenbrainz::queue(connection, player.user, track, listened_at, &player.name)?;
             }
             if latest.is_none_or(|(last, _)| time >= last) {
                 latest = Some((time, track));
@@ -69,6 +84,7 @@ pub async fn scrobble(
                 &player,
                 &db::Playing {
                     track,
+                    started: time,
                     updated: time,
                     position: 0,
                     state: "playing".to_owned(),
@@ -80,9 +96,34 @@ pub async fn scrobble(
                 now,
             )?;
         }
-        Ok(Ok(envelope(true)))
+        let started = latest
+            .filter(|&(time, _)| !submission && now - time < PLAYING_NOW_AGE_MS)
+            .map(|(_, track)| track);
+        Ok(Ok((envelope(true), started)))
     })
-    .await
+    .await?;
+    match started {
+        Some(track) => state.listenbrainz.started(user, track, player_name),
+        None => state.listenbrainz.wake(),
+    }
+    Ok(answer)
+}
+
+/// When this player reported that the song started, in milliseconds, if that can be this play.
+fn notice(
+    connection: &Connection,
+    player: &db::Player,
+    track: i64,
+    now: i64,
+) -> rusqlite::Result<Option<i64>> {
+    let Some(duration) = track_duration(connection, track)? else {
+        return Ok(None);
+    };
+    let started = db::get(connection, player)?.filter(|entry| {
+        let is_notice = !entry.timeline && entry.ignore_scrobble;
+        is_notice && entry.track == track && !expired(entry, now, duration)
+    });
+    Ok(started.map(|entry| entry.started))
 }
 
 pub async fn report_playback(
@@ -111,7 +152,8 @@ pub async fn report_playback(
         .ok_or_else(|| ApiError::generic("Invalid playback rate."))?;
     let ignore_scrobble = params.boolean("ignoreScrobble")?.unwrap_or(false);
     let player = player(user, params);
-    write(state, move |connection| {
+    let (user, player_name) = (player.user, player.name.clone());
+    let (answer, is_new) = write(state, move |connection| {
         let Some(duration) = track_duration(connection, track)? else {
             return Ok(Err(not_found("Song")));
         };
@@ -125,9 +167,13 @@ pub async fn report_playback(
                 .is_some_and(|entry| entry.state == "playing" && expired(entry, now, duration))
         {
             // Keep the expired timestamp so retries cannot restart the old playback.
-            return Ok(Ok(envelope(true)));
+            return Ok(Ok((envelope(true), false)));
         }
         let previous = previous.filter(|_| playback_state != "starting");
+        let started = previous.as_ref().map_or(now, |entry| entry.started);
+        let is_new = previous.is_none()
+            && !ignore_scrobble
+            && matches!(playback_state.as_str(), "starting" | "playing");
         let (listened, ignore) = previous.as_ref().map_or((0, ignore_scrobble), |entry| {
             (
                 entry
@@ -141,6 +187,13 @@ pub async fn report_playback(
                 let threshold = (duration / 2).clamp(1, 240_000);
                 if !ignore && listened >= threshold {
                     count_play(connection, player.user, track, now / 1000)?;
+                    listenbrainz::queue(
+                        connection,
+                        player.user,
+                        track,
+                        started / 1000,
+                        &player.name,
+                    )?;
                 }
                 db::clear(connection, &player)?;
             }
@@ -150,6 +203,7 @@ pub async fn report_playback(
                 &player,
                 &db::Playing {
                     track,
+                    started,
                     updated: now,
                     position: position.min(duration),
                     state: playback_state,
@@ -161,9 +215,15 @@ pub async fn report_playback(
                 now,
             )?;
         }
-        Ok(Ok(envelope(true)))
+        Ok(Ok((envelope(true), is_new)))
     })
-    .await
+    .await?;
+    if is_new {
+        state.listenbrainz.started(user, track, player_name);
+    } else {
+        state.listenbrainz.wake();
+    }
+    Ok(answer)
 }
 
 fn estimated_advance(playing: &db::Playing, now: i64, duration: i64) -> i64 {

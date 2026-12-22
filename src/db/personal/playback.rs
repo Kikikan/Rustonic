@@ -12,6 +12,7 @@ pub struct Player {
 
 pub struct Playing {
     pub track: i64,
+    pub started: i64,
     pub updated: i64,
     pub position: i64,
     pub state: String,
@@ -30,7 +31,7 @@ pub struct Entry {
 }
 
 const COLUMNS: &str = "track_id, updated_ms, position_ms, state, rate, listened_ms, timeline,
-    ignore_scrobble";
+    ignore_scrobble, started_ms";
 
 fn playing_row(row: &Row<'_>) -> rusqlite::Result<Playing> {
     Ok(Playing {
@@ -42,6 +43,7 @@ fn playing_row(row: &Row<'_>) -> rusqlite::Result<Playing> {
         listened: row.get(5)?,
         timeline: row.get(6)?,
         ignore_scrobble: row.get(7)?,
+        started: row.get(8)?,
     })
 }
 
@@ -67,9 +69,9 @@ pub fn all(connection: &Connection) -> rusqlite::Result<Vec<Entry>> {
         .query_map([], |row| {
             Ok(Entry {
                 playing: playing_row(row)?,
-                id: row.get(8)?,
-                username: row.get(9)?,
-                player: row.get(10)?,
+                id: row.get(9)?,
+                username: row.get(10)?,
+                player: row.get(11)?,
             })
         })?
         .collect()
@@ -87,12 +89,13 @@ pub fn save(
     )?;
     connection.execute(
         "INSERT INTO now_playing (user_id, api_key_id, player, track_id, updated_ms,
-            position_ms, state, rate, listened_ms, timeline, ignore_scrobble)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            position_ms, state, rate, listened_ms, timeline, ignore_scrobble, started_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (api_key_id, player) DO UPDATE SET track_id = excluded.track_id,
             updated_ms = excluded.updated_ms, position_ms = excluded.position_ms,
             state = excluded.state, rate = excluded.rate, listened_ms = excluded.listened_ms,
-            timeline = excluded.timeline, ignore_scrobble = excluded.ignore_scrobble
+            timeline = excluded.timeline, ignore_scrobble = excluded.ignore_scrobble,
+            started_ms = excluded.started_ms
          WHERE excluded.updated_ms >= now_playing.updated_ms",
         params![
             player.user,
@@ -105,7 +108,8 @@ pub fn save(
             report.rate,
             report.listened,
             report.timeline,
-            report.ignore_scrobble
+            report.ignore_scrobble,
+            report.started
         ],
     )?;
     Ok(())

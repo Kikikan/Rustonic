@@ -1,4 +1,4 @@
-//! The account page, where users manage the API keys of their music apps.
+//! The account page and the API keys of music apps, which users manage there.
 
 use askama::Template;
 use axum::Form;
@@ -11,7 +11,9 @@ use crate::AppState;
 use crate::auth::api_keys;
 use crate::auth::{CurrentUser, now};
 use crate::db::api_keys as stored_keys;
+use crate::db::listenbrainz::{self, Account};
 use crate::db::users::User;
+use crate::listenbrainz::MAX_TOKEN_LENGTH;
 use crate::time::date;
 
 use super::{error_page, internal_error, page};
@@ -32,6 +34,10 @@ struct AccountPage {
     /// When the keys pause without a new sign-in, and whether that has happened.
     pause: Option<(String, bool)>,
     max_name_length: usize,
+    listenbrainz: Option<Account>,
+    /// There is no ListenBrainz token, or it does not work any more.
+    wants_token: bool,
+    max_token_length: usize,
 }
 
 #[derive(Template)]
@@ -44,12 +50,17 @@ struct NewKeyPage<'a> {
 
 pub async fn account(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> Response {
     let user_id = user.id;
-    let keys = match state
+    let (keys, listenbrainz) = match state
         .db
-        .read(move |connection| stored_keys::list(connection, user_id))
+        .read(move |connection| {
+            Ok((
+                stored_keys::list(connection, user_id)?,
+                listenbrainz::account(connection, user_id)?,
+            ))
+        })
         .await
     {
-        Ok(keys) => keys,
+        Ok(found) => found,
         Err(error) => return internal_error(&error),
     };
     let keys = keys
@@ -70,6 +81,9 @@ pub async fn account(State(state): State<AppState>, CurrentUser(user): CurrentUs
             keys,
             pause,
             max_name_length: api_keys::MAX_NAME_LENGTH,
+            wants_token: listenbrainz.as_ref().is_none_or(|account| account.refused),
+            listenbrainz,
+            max_token_length: MAX_TOKEN_LENGTH,
         },
     )
 }

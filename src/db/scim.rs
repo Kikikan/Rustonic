@@ -166,6 +166,7 @@ pub fn delete_user(
     )?;
     connection.execute("DELETE FROM scim_group_members WHERE user_id = ?1", [id])?;
     connection.execute("DELETE FROM now_playing WHERE user_id = ?1", [id])?;
+    super::listenbrainz::disconnect(connection, id)?;
     Ok(true)
 }
 

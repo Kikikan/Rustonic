@@ -190,7 +190,7 @@ pub struct Online {
     /// For pictures, in bytes.
     #[serde(deserialize_with = "size")]
     pub cache_size: u64,
-    /// Only for tests: a server that stands in for all services, at `{test_url}/{host}/{path}`.
+    /// Only for tests: a server that stands in for all services and ListenBrainz, at `{test_url}/{host}/{path}`.
     #[serde(deserialize_with = "optional_origin")]
     pub test_url: Option<String>,
 }

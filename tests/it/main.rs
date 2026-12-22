@@ -8,6 +8,7 @@ mod browse;
 mod harness;
 mod info;
 mod library;
+mod listenbrainz;
 mod lyrics;
 mod online;
 mod personal;

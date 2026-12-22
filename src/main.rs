@@ -7,6 +7,7 @@ mod config;
 mod db;
 mod health;
 mod library;
+mod listenbrainz;
 mod online;
 mod radio;
 mod scim;
@@ -39,6 +40,7 @@ use crate::auth::rest::FailureLimit;
 use crate::config::Config;
 use crate::db::Db;
 use crate::library::Library;
+use crate::listenbrainz::ListenBrainz;
 use crate::online::Online;
 use crate::transcode::Transcoder;
 
@@ -63,6 +65,7 @@ struct AppState {
     transcoder: Arc<Transcoder>,
     /// Only there if the owner turned it on.
     online: Option<Arc<Online>>,
+    listenbrainz: Arc<ListenBrainz>,
 }
 
 impl FromRef<AppState> for Db {
@@ -167,6 +170,7 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
         )
     })?);
     let online = Online::open(&config, &db)?;
+    let listenbrainz = ListenBrainz::open(&config, &db)?;
     let scanner = library.start();
     let config = Arc::new(config);
     let state = AppState {
@@ -178,7 +182,10 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
         resizes: subsonic::media::resize_permits(),
         transcoder: Arc::clone(&transcoder),
         online,
+        listenbrainz: Arc::clone(&listenbrainz),
     };
+    // Stops with the runtime. A play that is on its way stays in the database.
+    tokio::spawn(listenbrainz.run());
     tokio::spawn(async move { transcoder.check().await });
     tracing::info!("listening on {}", listener.local_addr()?);
 

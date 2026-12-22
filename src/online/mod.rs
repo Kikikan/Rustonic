@@ -30,6 +30,7 @@ use crate::library::covers::{Copies, Source};
 use crate::library::tags::is_musicbrainz_id;
 
 use services::Services;
+pub use services::USER_AGENT;
 
 const DAY: i64 = 24 * 60 * 60;
 /// How long an answer counts, also if it is that nothing was found.

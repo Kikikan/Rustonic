@@ -50,6 +50,32 @@ then, or your music apps will stop working.</p>
 <button>Create key</button>
 </form>
 
+<h2>ListenBrainz</h2>
+{% if let Some(account) = listenbrainz %}
+{% if account.refused %}
+<p class="notice">ListenBrainz no longer accepts the token of {{ account.name }}. Enter your new
+one, and the plays since then are sent as well.</p>
+{% else %}
+<p>The songs you play are sent to the ListenBrainz account {{ account.name }}.</p>
+{% endif %}
+{% if account.waiting > 0 %}<p>Plays waiting to be sent: {{ account.waiting }}</p>{% endif %}
+{% else %}
+<p>Connect a free ListenBrainz account to keep a history of the songs you play. Everyone can see
+the history of a ListenBrainz account.</p>
+{% endif %}
+{% if wants_token %}
+<form method="post" action="/account/listenbrainz" class="inline">
+<label for="token">User token from your <a href="https://listenbrainz.org/settings/">ListenBrainz settings</a></label>
+<input id="token" name="token" type="password" autocomplete="off" required maxlength="{{ max_token_length }}">
+<button>Connect</button>
+</form>
+{% endif %}
+{% if listenbrainz.is_some() %}
+<form method="post" action="/account/listenbrainz/disconnect">
+<button>Disconnect ListenBrainz</button>
+</form>
+{% endif %}
+
 <h2>Session</h2>
 <form method="post" action="/auth/logout">
 <button>Sign out</button>

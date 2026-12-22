@@ -50,11 +50,18 @@ impl Setup {
 
     /// The same data and provider, with SCIM turned off.
     pub fn restart_without_scim(self) -> Self {
+        self.restart(&[])
+    }
+
+    /// The same data and provider, with other settings.
+    pub fn restart(self, env: &[(&str, &str)]) -> Self {
         let Self { provider, server } = self;
         let dir = server.dir();
         drop(server);
         let issuer = provider.issuer();
-        let server = Server::start_with(&dir, &[("RUSTONIC_OIDC__ISSUER", &issuer)]);
+        let mut env = env.to_vec();
+        env.push(("RUSTONIC_OIDC__ISSUER", &issuer));
+        let server = Server::start_with(&dir, &env);
         Self { provider, server }
     }
 

@@ -16,8 +16,8 @@ use tokio::time::{Instant, sleep_until};
 use crate::db::online::Text;
 use crate::library::tags::image_type;
 
-/// The program and its project page, as MusicBrainz and Wikimedia ask for. Nothing about users.
-const USER_AGENT: &str = concat!(
+/// The program and its project page, as MusicBrainz, ListenBrainz and Wikimedia ask for. Nothing about users.
+pub const USER_AGENT: &str = concat!(
     "Rustonic/",
     env!("CARGO_PKG_VERSION"),
     " (",

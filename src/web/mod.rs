@@ -2,6 +2,7 @@
 
 mod admin;
 mod keys;
+mod listenbrainz;
 
 use std::fmt::Display;
 use std::sync::Arc;
@@ -40,6 +41,11 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .route("/account", get(keys::account))
         .route("/account/keys", post(keys::create))
         .route("/account/keys/{id}/revoke", post(keys::revoke))
+        .route("/account/listenbrainz", post(listenbrainz::connect))
+        .route(
+            "/account/listenbrainz/disconnect",
+            post(listenbrainz::disconnect),
+        )
         .merge(admin::router())
         .route("/style.css", get(style))
         .merge(auth::router())

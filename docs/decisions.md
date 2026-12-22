@@ -170,3 +170,13 @@ Choices made along the way that the plan leaves open, or where it was not follow
   | Albums | 7 of 7 | 1 of 7 | 7 of 7 |
 
   All seven albums have their own covers, which were hidden for the trial, so in daily use the archive would not be asked for them. The six albums without a text have no link to Wikidata or Wikipedia at MusicBrainz. Links that are added there appear here when the stored answer expires.
+
+### ListenBrainz
+
+- **Added on 2026-12-22** at the owner's request, after checking that tokens are still free. They come with a free account.
+- **No setting.** Users connect their own account with a token on the account page, and nothing is sent for anyone else. This does not depend on `online.enabled`, which is only about artists and albums.
+- **The token** is checked with ListenBrainz before it is stored. It is in the database as plain text, because every request needs it, so a copy of the database contains it. No page or log shows it, and redirects are not followed.
+- **What is sent** is every play that also raises the play count, and what a user has just started. Each has the names and MusicBrainz IDs from the tags, the length, the track number and the name of the app. Songs without an artist are left out, and so are plays from before October 2002, which ListenBrainz refuses. Plays from before the account was connected are not sent.
+- **The time of a play** is its start, as ListenBrainz wants it. It is what the app sends, otherwise when the app reported that the song started, otherwise the time of the request.
+- **Waiting plays** are in the database until ListenBrainz confirms them. There is at most one request per second for all users together. After a failure, the next try is a minute later, then twice as long each time, up to an hour. If a request with several plays is refused as invalid, they are sent one by one and only the invalid ones are dropped. If the server stops between sending and the confirmation, the same play is sent again with the same time. The ListenBrainz documentation does not say whether it then counts twice.
+- **A refused token** stops the sending, and the account page says so. Plays wait for a new token. They are deleted if the user disconnects or connects a different account, and when SCIM deletes the user.

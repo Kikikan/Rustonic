@@ -9,7 +9,7 @@ pub mod tags;
 pub mod tests;
 mod walk;
 
-pub use scan::Folder;
+pub use scan::{Folder, UNKNOWN_ALBUM, UNKNOWN_ARTIST};
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
