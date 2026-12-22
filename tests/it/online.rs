@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::io::Cursor;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -59,6 +59,10 @@ struct Shared {
 
 /// Answers like the real services, as far as the server uses them.
 struct Services(Arc<Mutex<Shared>>);
+
+// Made once and before they are asked for, because this is slow without optimization.
+static PORTRAIT: LazyLock<Vec<u8>> = LazyLock::new(|| picture(1280, 640));
+static COVER: LazyLock<Vec<u8>> = LazyLock::new(|| picture(1200, 1200));
 
 fn picture(width: u32, height: u32) -> Vec<u8> {
     let mut data = Vec::new();
@@ -142,19 +146,21 @@ async fn answer(State(shared): State<Arc<Mutex<Shared>>>, request: Request) -> R
             "descriptionurl": "https://commons.wikimedia.org/wiki/File:Ann.jpg",
             "extmetadata": {"LicenseShortName": {"value": "CC BY 4.0"}},
         }]})),
-        UPLOAD => jpeg(picture(1280, 640)),
+        UPLOAD => jpeg(PORTRAIT.clone()),
         // Only another edition has a cover, and the image is somewhere else.
         COVERS if path == format!("release-group/{FIRST_GROUP}/front-1200") => {
             let target = format!("{address}/archive.org/first.jpg");
             (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, target)]).into_response()
         }
-        "archive.org" => jpeg(picture(1200, 1200)),
+        "archive.org" => jpeg(COVER.clone()),
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
 impl Services {
     async fn start() -> Self {
+        LazyLock::force(&PORTRAIT);
+        LazyLock::force(&COVER);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let shared = Arc::new(Mutex::new(Shared {
             address: format!("http://{}", listener.local_addr().unwrap()),
@@ -243,6 +249,38 @@ impl Test {
         self.app.json("getAlbumInfo2", &query).await["albumInfo"].take()
     }
 
+    /// Waits until everything about an artist or album was found. An app that asks only once gets
+    /// the local information if that takes too long, as it may on a busy computer.
+    async fn wait_until_known(&self, id: &str) {
+        let start = Instant::now();
+        // After a failure, the answer would be kept for a shorter time.
+        let sql = "SELECT EXISTS (SELECT 1 FROM online_info
+             WHERE musicbrainz_id = ?1 AND expires_at > unixepoch() + 86400)";
+        let database = self.setup.server.database();
+        while !database
+            .query_row(sql, [id], |row| row.get::<_, bool>(0))
+            .unwrap()
+        {
+            if start.elapsed() > Duration::from_secs(20) {
+                let asked = self.services.take();
+                panic!("{id}: {asked:#?}\n{}", self.setup.server.log());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn known_artist(&self, name: &str, id: &str) -> Value {
+        self.artist(name).await;
+        self.wait_until_known(id).await;
+        self.artist(name).await
+    }
+
+    async fn known_album(&self, name: &str, id: &str) -> Value {
+        self.album(name).await;
+        self.wait_until_known(id).await;
+        self.album(name).await
+    }
+
     /// Loads a picture address as an app does.
     async fn load(&self, info: &Value, field: &str) -> Vec<u8> {
         let url = info[field].as_str().unwrap();
@@ -288,16 +326,17 @@ async fn information_is_completed_and_kept() {
 
     // Busy at first, which is normal for MusicBrainz.
     test.services.change(|services| services.busy = 1);
-    let info = test.artist("Ann").await;
+    let info = test.known_artist("Ann", ANN).await;
     assert_eq!(info["biography"], BIOGRAPHY);
     assert_eq!(info["musicBrainzId"], ANN);
     assert_eq!(width(&test.load(&info, "largeImageUrl").await), 1200);
     assert_eq!(width(&test.load(&info, "smallImageUrl").await), 250);
 
-    let info = test.album("First").await;
+    let info = test.known_album("First", FIRST).await;
     assert_eq!(info["notes"], NOTES);
     assert_eq!(width(&test.load(&info, "mediumImageUrl").await), 500);
-    assert_eq!(test.artist("Cid").await, json!({"musicBrainzId": CID}));
+    let info = test.known_artist("Cid", CID).await;
+    assert_eq!(info, json!({"musicBrainzId": CID}));
 
     // Nothing about users, and MusicBrainz is asked slowly.
     test.services.change(|services| {
@@ -347,11 +386,12 @@ async fn information_is_completed_and_kept() {
 
     // Old answers are renewed.
     test.expire();
-    test.artist("Ann").await;
+    test.known_artist("Ann", ANN).await;
     assert!(test.services.take()[0].starts_with(MUSICBRAINZ));
 
     // MusicBrainz may link to the article itself.
-    assert_eq!(test.album("Third").await["notes"], NOTES);
+    let info = test.known_album("Third", THIRD).await;
+    assert_eq!(info["notes"], NOTES);
     let asked = test.services.take();
     assert!(
         asked.iter().all(|url| !url.contains("wikidata.org")),
@@ -414,7 +454,8 @@ async fn slow_and_failing_services_do_not_hold_up_apps() {
     assert_eq!(test.services.take(), [""; 0]);
 
     // The library's own cover is used, and no other is loaded.
-    assert_eq!(test.album("First").await["notes"], NOTES);
+    let info = test.known_album("First", FIRST).await;
+    assert_eq!(info["notes"], NOTES);
     assert!(
         test.services
             .take()
@@ -434,11 +475,11 @@ async fn slow_and_failing_services_do_not_hold_up_apps() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_picture_cache_has_a_limit() {
     // Enough for one picture, but not for both.
-    let limit = picture(1200, 1200).len() as u64 + 10_000;
+    let limit = COVER.len() as u64 + 10_000;
     let kilobytes = format!("{}KB", limit / 1000);
     let test = Test::start(&[ON, ("RUSTONIC_ONLINE__CACHE_SIZE", &kilobytes)], false).await;
-    let artist = test.artist("Ann").await;
-    let album = test.album("First").await;
+    let artist = test.known_artist("Ann", ANN).await;
+    let album = test.known_album("First", FIRST).await;
     for size in ["smallImageUrl", "mediumImageUrl", "largeImageUrl"] {
         for info in [&artist, &album] {
             test.load(info, size).await;
