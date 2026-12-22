@@ -9,7 +9,8 @@ use tokio::sync::Semaphore;
 
 use crate::AppState;
 use crate::db::browse::{self, ArtworkOwner};
-use crate::library::covers::{self, CoverError, Source};
+use crate::db::online::Kind;
+use crate::library::covers::{self, Copies, CoverError, Source};
 
 use super::browse::read;
 use super::error::ApiError;
@@ -23,7 +24,8 @@ pub fn resize_permits() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(PARALLEL_RESIZES))
 }
 
-/// Accepts cover IDs, and the IDs of albums, songs, folders and artists.
+/// Accepts cover IDs, and the IDs of albums, songs, folders and artists. A picture from the
+/// internet replaces an artist's album cover, and an album cover only if there is none.
 pub async fn get_cover_art(state: &AppState, params: &Params) -> Result<Response, ApiError> {
     let (owner, number) = match ItemId::parse(params.required("id")?) {
         Some(ItemId::Artwork(number)) => (ArtworkOwner::Artwork, number),
@@ -37,18 +39,27 @@ pub async fn get_cover_art(state: &AppState, params: &Params) -> Result<Response
         .number("size")?
         .filter(|&size| size > 0)
         .map(|size| u32::try_from(size).unwrap_or(u32::MAX));
-    let source = read(state, move |connection| {
-        let Some(artwork) = browse::artwork_of(connection, owner, number)? else {
-            return Ok(None);
-        };
-        browse::artwork_source(connection, artwork)
-    })
-    .await?
-    .ok_or_else(|| not_found("Cover art"))?;
-    let source = Source {
-        path: Path::new(&source.folder).join(&source.path),
-        embedded: source.embedded,
-        hash: source.hash,
+    let portrait = match owner {
+        ArtworkOwner::Artist => online_picture(state, Kind::Artist, number).await,
+        _ => None,
+    };
+    let (source, copies) = if let Some(found) = portrait {
+        found
+    } else if let Some(source) = local_cover(state, owner, number).await? {
+        let folder = state.config.cache_dir.join("covers");
+        (
+            source,
+            Copies {
+                folder,
+                limit: None,
+            },
+        )
+    } else if owner == ArtworkOwner::Album
+        && let Some(found) = online_picture(state, Kind::Album, number).await
+    {
+        found
+    } else {
+        return Err(not_found("Cover art"));
     };
 
     let _permit = state
@@ -56,8 +67,7 @@ pub async fn get_cover_art(state: &AppState, params: &Params) -> Result<Response
         .acquire()
         .await
         .map_err(|_| ApiError::generic("The server is stopping."))?;
-    let cache = state.config.cache_dir.clone();
-    let loaded = tokio::task::spawn_blocking(move || covers::load(&source, size, &cache))
+    let loaded = tokio::task::spawn_blocking(move || covers::load(&source, size, &copies))
         .await
         .map_err(|error| ApiError::generic(format!("Cover art failed: {error}")))?;
     match loaded {
@@ -75,6 +85,33 @@ pub async fn get_cover_art(state: &AppState, params: &Params) -> Result<Response
             Err(not_found("Cover art"))
         }
     }
+}
+
+/// The image from the library.
+async fn local_cover(
+    state: &AppState,
+    owner: ArtworkOwner,
+    number: i64,
+) -> Result<Option<Source>, ApiError> {
+    let found = read(state, move |connection| {
+        let Some(artwork) = browse::artwork_of(connection, owner, number)? else {
+            return Ok(None);
+        };
+        browse::artwork_source(connection, artwork)
+    })
+    .await?;
+    Ok(found.map(|source| Source {
+        path: Path::new(&source.folder).join(&source.path),
+        embedded: source.embedded,
+        hash: source.hash,
+    }))
+}
+
+/// A picture from the internet that is known already, and where its smaller copies are.
+async fn online_picture(state: &AppState, kind: Kind, number: i64) -> Option<(Source, Copies)> {
+    let online = state.online.as_ref()?;
+    let source = online.picture(kind, number).await?;
+    Some((source, online.copies()))
 }
 
 /// Avatars come from the identity provider, which does not share them, so there are none.

@@ -147,3 +147,26 @@ Choices made along the way that the plan leaves open, or where it was not follow
 - **Picture addresses carry the API key** that the app sent, because apps load them as they are and `getCoverArt` needs a key. An address that an app passes on, for example to show the cover in a chat status, gives that key away. The other way would be addresses that work without a key, which changes the authentication design.
 - **IDs for information.** Artist methods take artist, album and song IDs, album methods album and song IDs, as the spec lists. Both also take folder IDs, for apps that browse by folder. A song or album stands for its first artist.
 - **Artist MusicBrainz IDs** are read from the tags, and migration 0009 makes the next scan read every file again. They are used only if there are as many IDs as names, so that no artist gets another's ID. A file without the ID keeps the one that another file gave, so an ID removed from all tags stays.
+
+## Milestone 11
+
+- **Setting.** `online.enabled` is off by default. Then the part of the server that talks to the services is not even created. `online.cache_size` limits the pictures and their smaller copies together, 200 MB by default. `online.test_url` is only for tests and sends every request to one fake server.
+- **Wikidata is a fifth service**, next to the four in the plan. MusicBrainz mostly links to Wikidata, which names the article and the artist's picture. A direct link from MusicBrainz to the English Wikipedia is used as well.
+- **When services are asked.** Only `getArtistInfo`, `getAlbumInfo` and their ID3 forms start a lookup, and only for valid MusicBrainz IDs from the tags. Lists, searches and `getCoverArt` never do, so scrolling through a library causes no lookups. `getCoverArt` only loads a picture again that was found before and was removed from the cache.
+- **Waiting.** An app waits at most 3 seconds and then gets the local information. The lookup goes on, and the next request has the result. At most 100 lookups are open at once; for further artists, the app has to ask again.
+- **MusicBrainz** gets one request at a time, and the next one a second after the last answer. It often answers that it is busy, so each lookup tries up to three times. One request covers an album and its release group, which has the links to the article.
+- **Keeping answers.** Migration 0010 stores texts and picture addresses for 30 days, also if nothing was found. If a service fails, the rest is stored, older information stays, and the services are asked again after 10 minutes at the earliest. Answers that expired more than 90 days ago are removed.
+- **Pictures of artists** replace the cover of the newest album once they are known, also in `getCoverArt`. Apps may show the old picture for up to a day, because they keep images that long.
+- **Album covers** from the Cover Art Archive are used only if the library has none, for this release or otherwise another edition. They appear in the album information and in `getCoverArt` with the album's ID. Album lists still show no `coverArt` for such albums. If a local cover is removed later, the archive is asked when the stored answer expires.
+- **Sources.** Below the text are the addresses of the Wikipedia article and of the picture's page, which names the author, with their licences. This is plain text, because apps differ in whether they show HTML. If there is only a picture, the text has only its source.
+- **Language.** Texts come from the English Wikipedia only.
+- **No paid services.** The owner decided on 2026-12-22 not to add any. Last.fm has required a Pro subscription for API keys since 2026-12-01. TheAudioDB had pictures of the three artists without one in the trial below, but no further texts, and its terms offer the free key only for development projects. So there are no similar artists, and `lastFmUrl` is not filled in.
+- **Safety.** Only the services' own domains are contacted, over HTTPS and also after redirects. Answers are limited to 4 MB and pictures to 10 MB, and only JPEG, PNG and WebP images are kept. The User-Agent has the version and the project page.
+- **Trial.** On 2026-12-22 with a small folder of the owner's music: 21 songs, mostly Japanese singles. The owner accepted the result for services that are free.
+
+  | | With an ID | Text | Picture |
+  |---|---|---|---|
+  | Artists | 7 of 8 | 6 of 7 | 4 of 7 |
+  | Albums | 7 of 7 | 1 of 7 | 7 of 7 |
+
+  All seven albums have their own covers, which were hidden for the trial, so in daily use the archive would not be asked for them. The six albums without a text have no link to Wikidata or Wikipedia at MusicBrainz. Links that are added there appear here when the stored answer expires.

@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use super::tags::image_type;
 use crate::access::{Access, explain};
+use crate::cache;
 
 /// The largest size an app can ask for. Larger requests get this size.
 pub const MAX_SIZE: u32 = 1200;
@@ -32,6 +33,13 @@ pub struct Source {
     pub hash: Vec<u8>,
 }
 
+/// Where smaller copies are kept.
+pub struct Copies {
+    pub folder: PathBuf,
+    /// In bytes, for everything in the folder.
+    pub limit: Option<u64>,
+}
+
 /// An image to send.
 pub struct Cover {
     pub data: Vec<u8>,
@@ -45,12 +53,13 @@ pub enum CoverError {
     TooLarge,
 }
 
-/// Returns the image, at most `size` pixels wide and high if a size is given.
-pub fn load(source: &Source, size: Option<u32>, cache_dir: &Path) -> Result<Cover, CoverError> {
+/// Returns the image, at most `size` pixels wide and high if a size is given. Smaller copies are
+/// kept in the cache.
+pub fn load(source: &Source, size: Option<u32>, copies: &Copies) -> Result<Cover, CoverError> {
     let Some(size) = size.map(|size| size.clamp(1, MAX_SIZE)) else {
         return original(source);
     };
-    let cached = cache_path(cache_dir, &source.hash, size);
+    let cached = cache_path(&copies.folder, &source.hash, size);
     if let Ok(data) = fs::read(&cached) {
         return Ok(Cover {
             data,
@@ -61,6 +70,9 @@ pub fn load(source: &Source, size: Option<u32>, cache_dir: &Path) -> Result<Cove
     match resize(&original.data, size) {
         Some(data) => {
             store(&cached, &data);
+            if let Some(limit) = copies.limit {
+                cache::shrink(&copies.folder, limit);
+            }
             Ok(Cover {
                 data,
                 mime_type: "image/jpeg",
@@ -142,12 +154,12 @@ fn resize(data: &[u8], size: u32) -> Option<Vec<u8>> {
     Some(output)
 }
 
-fn cache_path(cache_dir: &Path, hash: &[u8], size: u32) -> PathBuf {
+fn cache_path(folder: &Path, hash: &[u8], size: u32) -> PathBuf {
     let mut name = String::new();
     for byte in hash {
         let _ = write!(name, "{byte:02x}");
     }
-    cache_dir.join("covers").join(format!("{name}-{size}.jpg"))
+    folder.join(format!("{name}-{size}.jpg"))
 }
 
 /// Writes the copy next to its final place first, so that a reader never sees half a file.
@@ -191,6 +203,13 @@ mod tests {
             .unwrap()
     }
 
+    fn copies(dir: &Path) -> Copies {
+        Copies {
+            folder: dir.to_owned(),
+            limit: None,
+        }
+    }
+
     fn source(dir: &Path, data: &[u8]) -> Source {
         let path = dir.join("cover.png");
         fs::write(&path, data).unwrap();
@@ -208,27 +227,30 @@ mod tests {
         let original = png(400, 200);
         let source = source(dir.path(), &original);
 
-        let full = load(&source, None, &cache).unwrap();
+        let full = load(&source, None, &copies(&cache)).unwrap();
         assert_eq!(
             (full.data.as_slice(), full.mime_type),
             (original.as_slice(), "image/png")
         );
 
-        let small = load(&source, Some(100), &cache).unwrap();
+        let small = load(&source, Some(100), &copies(&cache)).unwrap();
         assert_eq!(small.mime_type, "image/jpeg");
         assert_eq!(dimensions(&small.data), (100, 50));
-        assert_eq!(fs::read_dir(cache.join("covers")).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
         // The second time it comes from the cache, even if the original is gone.
         fs::remove_file(&source.path).unwrap();
-        assert_eq!(load(&source, Some(100), &cache).unwrap().data, small.data);
+        assert_eq!(
+            load(&source, Some(100), &copies(&cache)).unwrap().data,
+            small.data
+        );
 
         let source = self::source(dir.path(), &original);
-        let same = load(&source, Some(1000), &cache).unwrap();
+        let same = load(&source, Some(1000), &copies(&cache)).unwrap();
         assert_eq!(same.data, original);
         let capped = load(
             &self::source(dir.path(), &png(3000, 1500)),
             Some(5000),
-            &cache,
+            &copies(&cache),
         )
         .unwrap();
         assert_eq!(dimensions(&capped.data), (MAX_SIZE, MAX_SIZE / 2));
@@ -250,11 +272,11 @@ mod tests {
             hash: vec![0; 32],
         };
         assert!(matches!(
-            load(&source, Some(100), dir.path()),
+            load(&source, Some(100), &copies(dir.path())),
             Err(CoverError::TooLarge)
         ));
         assert!(matches!(
-            load(&source, None, dir.path()),
+            load(&source, None, &copies(dir.path())),
             Err(CoverError::TooLarge)
         ));
     }
@@ -268,12 +290,12 @@ mod tests {
             hash: vec![0; 32],
         };
         assert!(matches!(
-            load(&source, None, dir.path()),
+            load(&source, None, &copies(dir.path())),
             Err(CoverError::Unavailable(_))
         ));
         let text = self::source(dir.path(), b"not an image");
         assert!(matches!(
-            load(&text, None, dir.path()),
+            load(&text, None, &copies(dir.path())),
             Err(CoverError::Unavailable(_))
         ));
     }

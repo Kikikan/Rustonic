@@ -9,6 +9,7 @@ mod harness;
 mod info;
 mod library;
 mod lyrics;
+mod online;
 mod personal;
 mod provider;
 mod radio;

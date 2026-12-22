@@ -4,6 +4,7 @@ pub mod api_keys;
 pub mod browse;
 pub mod info;
 pub mod library;
+pub mod online;
 pub mod personal;
 pub mod radio;
 pub mod scim;
@@ -29,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0007_scim.sql"),
     include_str!("../../migrations/0008_radio.sql"),
     include_str!("../../migrations/0009_artist_ids.sql"),
+    include_str!("../../migrations/0010_online.sql"),
 ];
 
 const MAX_READERS: usize = 4;

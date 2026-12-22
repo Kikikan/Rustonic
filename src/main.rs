@@ -2,10 +2,12 @@
 
 mod access;
 mod auth;
+mod cache;
 mod config;
 mod db;
 mod health;
 mod library;
+mod online;
 mod radio;
 mod scim;
 mod subsonic;
@@ -37,6 +39,7 @@ use crate::auth::rest::FailureLimit;
 use crate::config::Config;
 use crate::db::Db;
 use crate::library::Library;
+use crate::online::Online;
 use crate::transcode::Transcoder;
 
 const DEFAULT_CONFIG: &str = "/config/config.toml";
@@ -58,6 +61,8 @@ struct AppState {
     /// Limits how many cover images are resized at once.
     resizes: Arc<tokio::sync::Semaphore>,
     transcoder: Arc<Transcoder>,
+    /// Only there if the owner turned it on.
+    online: Option<Arc<Online>>,
 }
 
 impl FromRef<AppState> for Db {
@@ -161,6 +166,7 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
             explain(&error, &config.cache_dir, Access::Write)
         )
     })?);
+    let online = Online::open(&config, &db)?;
     let scanner = library.start();
     let config = Arc::new(config);
     let state = AppState {
@@ -171,6 +177,7 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
         library: Arc::clone(&library),
         resizes: subsonic::media::resize_permits(),
         transcoder: Arc::clone(&transcoder),
+        online,
     };
     tokio::spawn(async move { transcoder.check().await });
     tracing::info!("listening on {}", listener.local_addr()?);

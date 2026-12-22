@@ -248,18 +248,19 @@ fn musicbrainz_ids<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String>
         .filter_map(clean)
         .map(|id| id.to_ascii_lowercase())
         .collect();
-    let valid = |id: &String| {
-        id.len() == 36
-            && id.bytes().enumerate().all(|(n, byte)| match n {
-                8 | 13 | 18 | 23 => byte == b'-',
-                _ => byte.is_ascii_hexdigit(),
-            })
-    };
-    if ids.iter().all(valid) {
+    if ids.iter().all(|id| is_musicbrainz_id(id)) {
         ids
     } else {
         Vec::new()
     }
+}
+
+pub fn is_musicbrainz_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(n, byte)| match n {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
 }
 
 /// Trimmed, and `None` if nothing is left.

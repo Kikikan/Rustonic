@@ -15,23 +15,27 @@ const ARTIST_ID: &str = "11111111-2222-3333-4444-555555555555";
 const ALBUM_ID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
 /// A short MP3 with MusicBrainz IDs, named as ffmpeg names them.
-fn write_with_ids(path: &Path) {
+pub fn write_with_ids(path: &Path, (title, artist, album): (&str, &str, &str), ids: (&str, &str)) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let output = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1"])
-        .args(["-c:a", "libmp3lame", "-metadata", "title=One"])
-        .args(["-metadata", "artist=Ann", "-metadata", "album=First"])
+        .args(["-c:a", "libmp3lame", "-metadata"])
+        .arg(format!("title={title}"))
         .arg("-metadata")
-        .arg(format!("MUSICBRAINZ_ARTISTID={ARTIST_ID}"))
+        .arg(format!("artist={artist}"))
         .arg("-metadata")
-        .arg(format!("MUSICBRAINZ_ALBUMID={ALBUM_ID}"))
+        .arg(format!("album={album}"))
+        .arg("-metadata")
+        .arg(format!("MUSICBRAINZ_ARTISTID={}", ids.0))
+        .arg("-metadata")
+        .arg(format!("MUSICBRAINZ_ALBUMID={}", ids.1))
         .arg(path)
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
 }
 
-fn write_cover(path: &Path) {
+pub fn write_cover(path: &Path) {
     let output = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
         .args(["color=red:size=600x600", "-frames:v", "1"])
@@ -49,7 +53,12 @@ async fn artists_and_albums_are_described_from_the_library() {
     let key = format!("apiKey={secret}");
     let app = App::new(&setup);
     let music = setup.server.music_dir();
-    write_with_ids(&music.join("Ann/First/one.mp3"));
+    let ids = (ARTIST_ID, ALBUM_ID);
+    write_with_ids(
+        &music.join("Ann/First/one.mp3"),
+        ("One", "Ann", "First"),
+        ids,
+    );
     write_cover(&music.join("Ann/First/cover.jpg"));
     // No IDs and no cover.
     write_tagged(&music.join("Bob/Second/two.mp3"), "Two", "Second", "Bob");

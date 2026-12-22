@@ -41,3 +41,10 @@ admin_group = "music-admins"
 ffmpeg = "ffmpeg"
 max_jobs = 2
 cache_size = "500MB"
+
+# Texts and pictures for artists and albums that have MusicBrainz IDs in their tags, loaded when an
+# app asks for them. MusicBrainz, Wikidata, Wikipedia, Wikimedia Commons and the Cover Art Archive
+# then see the address of this server and which artists and albums it has, but nothing about users.
+[online]
+enabled = false
+cache_size = "200MB"                          # for the pictures

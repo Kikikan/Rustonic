@@ -49,6 +49,9 @@ const OVERRIDES: &[(&str, Kind)] = &[
     ("transcoding.ffmpeg", Kind::Text),
     ("transcoding.max_jobs", Kind::Integer),
     ("transcoding.cache_size", Kind::Text),
+    ("online.enabled", Kind::Bool),
+    ("online.cache_size", Kind::Text),
+    ("online.test_url", Kind::Text),
 ];
 
 /// A problem with the configuration. The message names the setting.
@@ -99,6 +102,8 @@ pub struct Config {
     pub scim: Option<Scim>,
     #[serde(default)]
     pub transcoding: Transcoding,
+    #[serde(default)]
+    pub online: Online,
 }
 
 #[derive(Deserialize)]
@@ -173,6 +178,29 @@ impl Default for Transcoding {
             ffmpeg: PathBuf::from("ffmpeg"),
             max_jobs: NonZeroUsize::MIN.saturating_add(1),
             cache_size: 500_000_000,
+        }
+    }
+}
+
+/// Information about artists and albums from the internet.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Online {
+    pub enabled: bool,
+    /// For pictures, in bytes.
+    #[serde(deserialize_with = "size")]
+    pub cache_size: u64,
+    /// Only for tests: a server that stands in for all services, at `{test_url}/{host}/{path}`.
+    #[serde(deserialize_with = "optional_origin")]
+    pub test_url: Option<String>,
+}
+
+impl Default for Online {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cache_size: 200_000_000,
+            test_url: None,
         }
     }
 }
@@ -467,6 +495,10 @@ fn origin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error
         .to_owned())
 }
 
+fn optional_origin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    origin(deserializer).map(Some)
+}
+
 fn issuer<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let text = String::deserialize(deserializer)?;
     check_url(&text).map_err(D::Error::custom)?;
@@ -597,6 +629,8 @@ mod tests {
         assert_eq!(config.scan.interval, Duration::from_secs(86_400));
         assert_eq!(config.transcoding.cache_size, 500_000_000);
         assert!(config.scim.is_none());
+        assert!(!config.online.enabled);
+        assert_eq!(config.online.cache_size, 200_000_000);
         assert_eq!(config.oidc.max_login_age, None);
     }
 
@@ -639,6 +673,8 @@ mod tests {
             ("SCIM__TOKEN_FILE", "/nope", "scim.token_file"),
             ("TRANSCODING__MAX_JOBS", "0", "transcoding.max_jobs"),
             ("TRANSCODING__CACHE_SIZE", "99999999999TB", "cache_size"),
+            ("ONLINE__ENABLED", "yes", "online.enabled"),
+            ("ONLINE__CACHE_SIZE", "200", "online.cache_size"),
         ] {
             let name = format!("{ENV_PREFIX}{name}");
             assert_error(load(EXAMPLE, &[(&name, value)]), &[setting]);
