@@ -107,8 +107,17 @@ jobs:
             --label "org.opencontainers.image.version=$version" -
 
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # The registry sometimes loses a layer during the upload ("unknown blob").
+          push() {
+            for wait in 10 30 60; do
+              if docker push "$1"; then return; fi
+              echo "::warning::Pushing $1 failed, trying again in $wait seconds"
+              sleep "$wait"
+            done
+            docker push "$1"
+          }
           for tag in "${tags[@]}"; do
             docker tag rustonic:publish "$image:$tag"
-            docker push "$image:$tag"
+            push "$image:$tag"
             echo "- \`$image:$tag\`" >> "$GITHUB_STEP_SUMMARY"
           done
