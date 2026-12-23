@@ -54,6 +54,14 @@ as_root() {
         "$1" -c "$2"
 }
 
+# Whether the input contains a pattern. Reads all of it first: "| grep -q" stops at the first match,
+# and pipefail then reports a failure if the command before it is still writing.
+contains() {
+    local text
+    text=$(cat)
+    grep -q -- "$1" <<< "$text"
+}
+
 # The answer of a Subsonic method.
 rest() {
     "$engine" exec "$name" wget -q -O - "http://127.0.0.1:4533/rest/$1&apiKey=$key"
@@ -61,7 +69,7 @@ rest() {
 
 # The ID of the song with this title.
 song() {
-    rest "search3?query=$1" | grep -o 'id="tr-[0-9]*"' | head -n 1 | cut -d '"' -f 2
+    rest "search3?query=$1" | grep -o 'id="tr-[0-9]*"' | sed -n 1p | cut -d '"' -f 2
 }
 
 # How many ffmpeg processes run, ended ones that nobody waited for included.
@@ -72,7 +80,7 @@ ffmpegs() {
 # Waits until the log contains a text.
 logged() {
     for _ in $(seq 40); do
-        if "$engine" logs "$name" 2>&1 | grep -q -- "$1"; then return; fi
+        if "$engine" logs "$name" 2>&1 | contains "$1"; then return; fi
         sleep 0.25
     done
     return 1
@@ -128,8 +136,8 @@ pass "a missing permission stops startup and is explained"
 
 start
 pass "starts read-only, without capabilities and as an arbitrary user"
-"$engine" logs "$name" 2>&1 | grep -q 'migrations applied: [1-9]' || fail "the database was not created"
-"$engine" exec "$name" wget -q -O - http://127.0.0.1:4533/health | grep -q '"ok"' \
+"$engine" logs "$name" 2>&1 | contains 'migrations applied: [1-9]' || fail "the database was not created"
+"$engine" exec "$name" wget -q -O - http://127.0.0.1:4533/health | contains '"ok"' \
     || fail "/health does not answer"
 pass "/health answers"
 
@@ -168,12 +176,12 @@ large=$(song large)
 long=$(song long)
 [ -n "$large" ] && [ -n "$long" ] || fail "the songs are not in the library"
 
-rest "getLyricsBySongId?id=$large" | grep -q "no permission" \
+rest "getLyricsBySongId?id=$large" | contains "no permission" \
     || fail "the app is not told that the lyrics may not be read"
 logged "cannot read the lyrics in /music/large.lrc: PERMISSION DENIED.*mode 600" \
     || fail "the log does not explain that the lyrics may not be read"
 as_root "$image" "chmod 644 /music/large.lrc"
-rest "getLyricsBySongId?id=$large" | grep -q '<line start="1000">Hello</line>' \
+rest "getLyricsBySongId?id=$large" | contains '<line start="1000">Hello</line>' \
     || fail "the lyrics are not shown"
 pass "lyrics are read, and a missing permission is explained"
 
@@ -217,7 +225,7 @@ private=$(song private)
 [ -n "$private" ] || fail "the song was not scanned again"
 pass "a song is found once its permissions are corrected"
 as_root "$image" "chmod 600 /music/private.wav"
-rest "stream?id=$private" | grep -q "no permission" || fail "the app is not told about the permission"
+rest "stream?id=$private" | contains "no permission" || fail "the app is not told about the permission"
 logged "cannot play /music/private.wav: PERMISSION DENIED" || fail "the log does not explain it"
 pass "playing a song without permissions is explained"
 "$engine" exec -d "$name" wget -q -O /dev/null \
@@ -230,7 +238,7 @@ stop "SIGTERM stops it in time during a conversion"
 "$engine" volume rm "$name-cache" >/dev/null
 create_volume cache
 start
-"$engine" logs "$name" 2>&1 | grep -q 'migrations applied: 0' || fail "the data did not survive"
+"$engine" logs "$name" 2>&1 | contains 'migrations applied: 0' || fail "the data did not survive"
 pass "data survives a new container, and an empty /cache does no harm"
 stop "SIGTERM stops the new container"
 
