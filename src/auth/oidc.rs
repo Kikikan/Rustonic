@@ -48,7 +48,7 @@ pub struct Identity {
     pub subject: String,
     pub username: Option<String>,
     /// `None` if the provider did not send the claim.
-    groups: Option<Vec<String>>,
+    pub groups: Option<Vec<String>>,
 }
 
 /// Why a confirmed person may not use this server.

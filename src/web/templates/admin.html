@@ -22,12 +22,15 @@
 {% else %}
 <p>No successful SCIM requests yet.</p>
 {% endif %}
+{% for group in missing_groups %}
+<p class="notice">The sync has no group named “{{ group }}”, which the configuration uses. Its members only change when they sign in.</p>
+{% endfor %}
 {% else %}
 <p>SCIM provisioning is off.</p>
 {% endif %}
 
 <h2>Music folders</h2>
-<p>The configuration file names the groups that may use a folder. Changes in someone's groups apply when they sign in again.</p>
+<p>The configuration file names the groups that may use a folder. Changes in someone's groups apply {% if scim_enabled %}with the next sync or when they sign in{% else %}when they sign in again{% endif %}.</p>
 <table>
 <thead><tr><th>Folder</th><th>Open to</th></tr></thead>
 <tbody>

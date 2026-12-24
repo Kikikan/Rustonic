@@ -11,6 +11,7 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::db::DbError;
 use crate::db::sessions;
+use crate::db::synced_groups;
 use crate::db::users::{self, Profile};
 use crate::shares;
 use crate::web;
@@ -178,6 +179,8 @@ async fn callback(
 
     let settings = &state.config.oidc;
     let issuer = settings.issuer.clone();
+    let named = state.config.named_groups();
+    let scim = state.config.scim.is_some();
     let is_admin = match identity.authorize(settings) {
         Ok(is_admin) => is_admin,
         Err(refusal) => {
@@ -185,7 +188,19 @@ async fn callback(
                 .db
                 .write(move |connection| {
                     let transaction = connection.transaction()?;
-                    users::refuse(&transaction, &issuer, &identity.subject)?;
+                    let (subject, groups) = (&identity.subject, identity.groups.as_deref());
+                    if scim {
+                        synced_groups::signed_in(
+                            &transaction,
+                            &issuer,
+                            &named,
+                            subject,
+                            groups,
+                            now(),
+                        )?;
+                    }
+                    // Afterwards, because without a groups claim the sync may say otherwise.
+                    users::refuse(&transaction, &issuer, subject)?;
                     transaction.commit()
                 })
                 .await?;
@@ -193,11 +208,12 @@ async fn callback(
         }
     };
 
-    let share_group = state.config.shares.allowed_group.clone();
+    let share_group = named.share.clone();
     let share_group = share_group.filter(|group| identity.is_in(group));
-    let folder_groups = state.library.named_groups();
+    let folder_groups = named.folders.iter();
     let folder_groups = folder_groups.filter(|group| identity.is_in(group));
     let folder_groups = folder_groups.cloned().collect();
+    let groups = identity.groups;
     let token = random_token()?;
     let token_hash = hash(&token);
     let profile = Profile {
@@ -207,7 +223,7 @@ async fn callback(
         is_admin,
         share_group,
         folder_groups,
-        scim: state.config.scim.is_some(),
+        scim,
     };
     let signed_in = state
         .db
@@ -216,6 +232,11 @@ async fn callback(
             let transaction = connection.transaction()?;
             let user = users::sign_in(&transaction, &profile, now)?;
             if let Some(id) = user {
+                if scim {
+                    let (issuer, subject) = (&profile.issuer, &profile.subject);
+                    let groups = groups.as_deref();
+                    synced_groups::signed_in(&transaction, issuer, &named, subject, groups, now)?;
+                }
                 sessions::create(&transaction, &token_hash, id, now, now + SESSION_LIFETIME)?;
             }
             transaction.commit()?;

@@ -21,10 +21,22 @@ documentation, read on 2026-12-23.
 - The client secret in a file, named by `oidc.client_secret_file`.
 
 People should be let in at the provider. `allowed_group` is for providers that cannot do this. Members
-of `admin_group` are administrators; this is updated at every sign-in. So is the membership of
-`shares.allowed_group`, whose members may share music.
+of `admin_group` are administrators, and members of `shares.allowed_group` may share music. A music
+folder can also name groups, as shown below.
 
-A music folder can also name groups, and then only their members and administrators can use it:
+Rustonic learns who is in these groups at every sign-in and, with SCIM, at every sync. **Without SCIM**,
+someone who joins or leaves a group has to sign in again on the web page before that changes anything.
+`oidc.max_login_age` sets how long that can take at most. **With SCIM**, the next sync is enough, also for
+apps and open web pages:
+
+- The groups must be synced too, under **exactly the name** they have in the groups claim. The administrator
+  page names those that the sync does not have. For them, only the sign-in counts.
+- Leaving `allowed_group` blocks the account and its API keys until the person is in the group again.
+- If a group is deleted or no longer synced, its members lose what it gave them, until they sign in again
+  and the claim still names it.
+- Whichever came last counts, the sync or the sign-in.
+
+If a music folder names groups, only their members and administrators can use it:
 
 ```toml
 [[music_folder]]
@@ -33,9 +45,7 @@ path = "/music/family"
 groups = ["family"]
 ```
 
-These groups are read at sign-in too, not from the user sync. Someone who joins or leaves a group has to
-sign in again on the web page before that changes what their apps show. `oidc.max_login_age` sets how long
-that can take at most. The administrator page lists the folders of each user.
+The administrator page lists the folders of each user.
 
 Do not put a forward-auth check in front of `/rest` or `/scim`, because music apps and the user sync
 cannot pass it.
@@ -59,8 +69,8 @@ scopes = ["openid", "profile", "email", "groups"]
 admin_group = "music-admins"
 ```
 
-Users can untick `groups` when they sign in. They are then not administrators until
-they sign in again, and see only the music folders that are open to everyone.
+Users can untick `groups` when they sign in. Then the groups from the user sync count. Without it, they are
+not administrators until they sign in again, and see only the music folders that are open to everyone.
 
 **User sync:** turn on **SCIM provisioning** in Pocket ID's features and set `scim.token_file` in
 Rustonic. On the client's **SCIM** tab, enter `https://music.example.com/scim/v2` and the same token.
@@ -68,6 +78,10 @@ Pocket ID syncs 5 minutes after a change and every hour.
 
 - Pocket ID sends the same value as `externalId` and as `sub`, so synced users match the accounts they
   sign in to. Its documentation does not say so, but it was confirmed with a real Pocket ID.
+- **Give each group that Rustonic uses the same Name and Friendly Name.** The sync sends the friendly name,
+  but signing in sends the name, and the configuration needs one that fits both.
+- Only the groups ticked on the **Access** tab are synced, if access is limited to groups. Tick
+  `music-admins` and the others that the configuration names too.
 - Also tested with a real Pocket ID: the sync adds a new user, makes them an administrator when they
   join the admin group, takes that away when they leave it, and handles the user's removal.
 - Users who may no longer sign in to the client are deleted at the next sync. Rustonic then revokes
@@ -145,6 +159,8 @@ issuer is `https://authentik.example.com/`.
 - Keep the default **Subject mode**, based on the user's hashed ID. Only then does the `externalId` that
   authentik sends match `sub`. Otherwise it needs a mapping of its own.
 - authentik syncs after each change, and everything once an hour.
+- Put people directly into the groups that Rustonic uses. The sync leaves out those who are only in a
+  subgroup, so they lose the role at the next sync of the group.
 
 ## The SCIM token
 

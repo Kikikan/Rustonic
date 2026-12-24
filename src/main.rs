@@ -182,6 +182,14 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
 
     check_database_files(&config.data_dir)?;
     let db = Db::open(&config.data_dir.join(DATABASE))?;
+    if config.scim.is_some() {
+        let (issuer, named) = (&config.oidc.issuer, config.named_groups());
+        db.write_blocking(|connection| {
+            let transaction = connection.transaction()?;
+            db::synced_groups::apply_all(&transaction, issuer, &named, auth::now())?;
+            transaction.commit()
+        })?;
+    }
     let links = Links::open(&config)?;
     let listener = TcpListener::bind(config.listen)
         .await

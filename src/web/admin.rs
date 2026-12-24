@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::auth::CurrentUser;
 use crate::config::ShareAccess;
-use crate::db::{DbError, radio, scim, shares, users};
+use crate::db::{DbError, radio, scim, shares, synced_groups, users};
 use crate::radio::{MAX_NAME_LENGTH, MAX_URL_LENGTH, Station};
 use crate::time::date_time;
 
@@ -53,6 +53,8 @@ struct AdminPage {
     denied: Option<String>,
     scim_enabled: bool,
     last_request: Option<String>,
+    /// Groups from the configuration that the sync does not have.
+    missing_groups: Vec<String>,
     stations: Vec<(i64, Station)>,
     max_name_length: usize,
     max_url_length: usize,
@@ -81,6 +83,7 @@ struct Account {
 async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
     let scim_enabled = state.config.scim.is_some();
     let issuer = state.config.oidc.issuer.clone();
+    let named = state.config.named_groups();
     let stored = state
         .db
         .read(move |connection| {
@@ -90,11 +93,17 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
             } else {
                 None
             };
+            // Before the first sync, all of them would be missing.
+            let missing = if last.is_some() {
+                synced_groups::missing(connection, &issuer, &named)?
+            } else {
+                Vec::new()
+            };
             let shares = shares::list_for_admin(connection)?;
-            Ok((users, last, radio::list(connection)?, shares))
+            Ok((users, last, missing, radio::list(connection)?, shares))
         })
         .await;
-    let (accounts, last, stations, shares) = match stored {
+    let (accounts, last, missing_groups, stations, shares) = match stored {
         Ok(value) => value,
         Err(error) => return internal_error(&error),
     };
@@ -162,6 +171,7 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
             denied: state.library.denied(),
             scim_enabled,
             last_request: last.map(date_time),
+            missing_groups,
             stations,
             max_name_length: MAX_NAME_LENGTH,
             max_url_length: MAX_URL_LENGTH,

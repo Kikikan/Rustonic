@@ -95,15 +95,7 @@ impl Library {
         self.opened_at
     }
 
-    /// The groups that music folders name, some perhaps more than once.
-    pub fn named_groups(&self) -> impl Iterator<Item = &String> {
-        self.folders
-            .iter()
-            .filter_map(|f| f.groups.as_ref())
-            .flatten()
-    }
-
-    /// The folders of a user who was in these groups at the last sign-in. Administrators may use
+    /// The folders of a user who is known to be in these groups. Administrators may use
     /// every folder.
     pub fn folders_for(&self, is_admin: bool, groups: &[String]) -> impl Iterator<Item = &Folder> {
         self.folders.iter().filter(move |folder| {

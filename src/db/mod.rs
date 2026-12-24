@@ -11,6 +11,7 @@ pub mod radio;
 pub mod scim;
 pub mod sessions;
 pub mod shares;
+pub mod synced_groups;
 pub mod users;
 pub mod viewer;
 
@@ -43,6 +44,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0012_shares.sql"),
     include_str!("../../migrations/0013_replay_gain.sql"),
     include_str!("../../migrations/0014_folder_groups.sql"),
+    include_str!("../../migrations/0015_synced_roles.sql"),
 ];
 
 const MAX_READERS: usize = 4;

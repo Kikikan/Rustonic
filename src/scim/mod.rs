@@ -16,7 +16,7 @@ use subtle::ConstantTimeEq;
 
 use crate::AppState;
 use crate::auth::now;
-use crate::db::{DbError, scim as db};
+use crate::db::{DbError, scim as db, synced_groups};
 use resources::{Collection, Page};
 
 const BASE: &str = "/scim/v2";
@@ -274,8 +274,9 @@ async fn save(
     let input = resources::Input::parse(collection, body)?;
     let issuer = state.config.oidc.issuer.clone();
     let base = format!("{}{BASE}", state.config.public_url);
+    let named = state.config.named_groups();
     let data = write(state, move |connection| {
-        input.save(connection, &issuer, &base, id)
+        input.save(connection, &issuer, &base, &named, id)
     })
     .await?;
     if id.is_some() {
@@ -298,10 +299,19 @@ async fn remove(
     let collection = Collection::parse(&collection)?;
     let id = collection.id(&id)?;
     let issuer = state.config.oidc.issuer.clone();
+    let named = state.config.named_groups();
     write(&state, move |connection| {
         let removed = match collection {
             Collection::Users => db::delete_user(connection, &issuer, id, now())?,
-            Collection::Groups => db::delete_group(connection, &issuer, id)?,
+            Collection::Groups => {
+                let group = db::group(connection, &issuer, id)?;
+                if let Some(group) = &group {
+                    db::delete_group(connection, &issuer, id)?;
+                    let (name, former) = (&group.display_name, &group.members);
+                    synced_groups::apply(connection, &issuer, &named, name, former, now())?;
+                }
+                group.is_some()
+            }
         };
         Ok(removed
             .then_some(StatusCode::NO_CONTENT)

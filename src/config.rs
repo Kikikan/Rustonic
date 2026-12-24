@@ -1,6 +1,6 @@
 //! Settings file, environment overrides, secrets and validation.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::fs;
 use std::net::{IpAddr, SocketAddr};
@@ -321,7 +321,41 @@ fn default_groups_claim() -> String {
     "groups".to_owned()
 }
 
+/// Every group that the configuration gives a meaning.
+pub struct NamedGroups {
+    pub admin: Option<String>,
+    /// Only its members may sign in.
+    pub allowed: Option<String>,
+    pub share: Option<String>,
+    /// Those that music folders name, some perhaps more than once.
+    pub folders: Vec<String>,
+}
+
+impl NamedGroups {
+    pub fn names(&self) -> BTreeSet<&str> {
+        [&self.admin, &self.allowed, &self.share]
+            .into_iter()
+            .flatten()
+            .chain(&self.folders)
+            .map(String::as_str)
+            .collect()
+    }
+}
+
 impl Config {
+    pub fn named_groups(&self) -> NamedGroups {
+        let folders = self.music_folders.iter();
+        NamedGroups {
+            admin: self.oidc.admin_group.clone(),
+            allowed: self.oidc.allowed_group.clone(),
+            share: self.shares.allowed_group.clone(),
+            folders: folders
+                .filter_map(|folder| folder.groups.clone())
+                .flatten()
+                .collect(),
+        }
+    }
+
     /// Reads the file, applies the environment, reads the secret files and checks everything.
     pub fn load(
         path: &Path,

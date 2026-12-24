@@ -30,7 +30,7 @@ pub struct RestUser {
     key_id: i64,
     username: String,
     is_admin: bool,
-    last_login: i64,
+    access_since: i64,
 }
 
 impl RestUser {
@@ -56,9 +56,9 @@ impl RestUser {
         self.is_admin
     }
 
-    /// In Unix seconds, or 0 if the user has never signed in.
-    pub fn last_login(&self) -> i64 {
-        self.last_login
+    /// When a sign-in or the user sync last decided what this user may use, in Unix seconds.
+    pub fn access_since(&self) -> i64 {
+        self.access_since
     }
 }
 
@@ -131,7 +131,10 @@ pub async fn authenticate(
         key_id: owner.key_id,
         username: owner.username,
         is_admin: owner.is_admin,
-        last_login: owner.last_login_at.unwrap_or(0),
+        access_since: owner
+            .last_login_at
+            .max(owner.access_changed_at)
+            .unwrap_or(0),
     })
 }
 

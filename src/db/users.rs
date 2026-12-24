@@ -12,9 +12,9 @@ pub struct User {
     pub display_name: String,
     pub is_admin: bool,
     pub last_login_at: Option<i64>,
-    /// The group for sharing that the user was in at the last sign-in.
+    /// The group for sharing, if the provider last said that the user is in it.
     pub share_group: Option<String>,
-    /// The groups named by music folders that the user was in at the last sign-in.
+    /// The groups named by music folders that the provider last said the user is in.
     pub folder_groups: Vec<String>,
 }
 
@@ -69,7 +69,7 @@ pub fn list(connection: &Connection) -> rusqlite::Result<Vec<User>> {
     users.collect()
 }
 
-/// The group for sharing that the user was in at the last sign-in.
+/// The group for sharing, if the provider last said that the user is in it.
 pub fn share_group(connection: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
     connection.query_row("SELECT share_group FROM users WHERE id = ?1", [id], |row| {
         row.get(0)

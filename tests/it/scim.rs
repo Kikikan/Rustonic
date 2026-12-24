@@ -3,6 +3,7 @@ use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
 
 use crate::api::{App, create_key};
+use crate::folders::restrict;
 use crate::harness::PUBLIC_URL;
 use crate::library::{wait_for, write_mp3};
 use crate::provider::{Flavor, Options};
@@ -266,7 +267,7 @@ async fn pocket_id_sync_updates_and_removes_accounts_without_losing_personal_dat
         )
         .await;
     assert_eq!(changed["members"][0]["value"], members[0]);
-    assert!(ann.get("/admin").await.status == 403);
+    assert_eq!(ann.get("/admin").await.status, 200);
     let disabled = p
         .json(
             Method::PUT,
@@ -939,4 +940,207 @@ async fn display_names_come_from_scim_while_it_is_on() {
     let setup = p.setup.restart_without_scim();
     let mut ann = setup.sign_in("sub", "ann", &[]).await;
     assert!(!ann.account().await.unwrap().contains("ann Fixture"));
+}
+
+/// The same data and provider, with SCIM still on and these other settings.
+fn restart(p: Provisioner, env: &[(&str, &str)]) -> Provisioner {
+    let token = p.setup.server.dir().path().join("scim-token");
+    let mut env = env.to_vec();
+    env.push(("RUSTONIC_SCIM__TOKEN_FILE", token.to_str().unwrap()));
+    Provisioner {
+        setup: p.setup.restart(&env),
+        client: p.client,
+    }
+}
+
+/// What the user may do, as apps see it: administrator, sharing and the number of folders.
+async fn roles(p: &Provisioner, key: &str, name: &str) -> (bool, bool, usize) {
+    let app = App::new(&p.setup);
+    let answer = app.json("getUser", &format!("{key}&username={name}")).await;
+    let user = &answer["user"];
+    let folders = app.json("getMusicFolders", key).await;
+    let folders = folders["musicFolders"]["musicFolder"].as_array().unwrap();
+    assert_eq!(user["folder"].as_array().unwrap().len(), folders.len());
+    (
+        user["adminRole"].as_bool().unwrap(),
+        user["shareRole"].as_bool().unwrap(),
+        folders.len(),
+    )
+}
+
+async fn put_group(p: &Provisioner, path: &str, external: &str, name: &str, members: &[&str]) {
+    let body = Some(group(external, name, members));
+    p.json(Method::PUT, path, body, 200).await;
+}
+
+const ROLES: [(&str, &str); 2] = [
+    ("RUSTONIC_SHARES__ACCESS", "signed_in"),
+    ("RUSTONIC_SHARES__ALLOWED_GROUP", "sharers"),
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn synced_groups_give_and_take_roles_without_a_sign_in() {
+    let p = Provisioner::start(Options::default()).await;
+    restrict(&p.setup, r#"groups = ["family"]"#);
+    let p = restart(p, &ROLES);
+    let created = p
+        .json(Method::POST, "/Users", Some(user("1", "ann", true)), 201)
+        .await;
+    let id = created["id"].as_str().unwrap();
+    let mut ann = p.setup.sign_in("1", "ann", &[]).await;
+    let key = format!("apiKey={}", create_key(&mut ann, "phone").await);
+    // The sync has never mentioned this administrator, so the sign-in counts.
+    let mut boss = p.setup.sign_in("2", "boss", &[ADMINS]).await;
+    let boss_key = format!("apiKey={}", create_key(&mut boss, "phone").await);
+    let page = boss.get("/admin").await.body;
+    assert!(page.contains("no group named “family”"), "{page}");
+    assert_eq!(roles(&p, &key, "ann").await, (false, false, 1));
+
+    let mut paths = Vec::new();
+    for (name, expected) in [
+        ("family", (false, false, 2)),
+        ("sharers", (false, true, 2)),
+        (ADMINS, (true, true, 2)),
+    ] {
+        let body = Some(group(name, name, &[id]));
+        let created = p.json(Method::POST, "/Groups", body, 201).await;
+        paths.push(resource("Groups", &created));
+        assert_eq!(roles(&p, &key, "ann").await, expected, "{name}");
+    }
+    let [family, sharers, admins] = &paths[..] else {
+        unreachable!()
+    };
+    assert_eq!(ann.get("/admin").await.status, 200);
+    let page = boss.get("/admin").await.body;
+    assert!(!page.contains("no group named"), "{page}");
+
+    // Leaving, renaming and deleting a group all take its role away, also for open sessions.
+    put_group(&p, admins, ADMINS, ADMINS, &[]).await;
+    assert_eq!(roles(&p, &key, "ann").await, (false, true, 2));
+    assert_eq!(ann.get("/admin").await.status, 403);
+    App::new(&p.setup).assert_error("startScan", &key, 50).await;
+    put_group(&p, sharers, "sharers", "Renamed", &[id]).await;
+    assert_eq!(roles(&p, &key, "ann").await, (false, false, 2));
+    put_group(&p, sharers, "sharers", "sharers", &[id]).await;
+    assert_eq!(roles(&p, &key, "ann").await, (false, true, 2));
+    p.delete(family).await;
+    assert_eq!(roles(&p, &key, "ann").await, (false, true, 1));
+    assert_eq!(roles(&p, &boss_key, "boss").await, (true, false, 2));
+
+    // Two groups can have the same name. Being in one of them is enough.
+    let mut same = Vec::new();
+    for external in ["a", "b"] {
+        let body = Some(group(external, "family", &[id]));
+        let created = p.json(Method::POST, "/Groups", body, 201).await;
+        same.push(resource("Groups", &created));
+    }
+    put_group(&p, &same[0], "a", "family", &[]).await;
+    assert_eq!(roles(&p, &key, "ann").await, (false, true, 2));
+
+    // Apps that ask for changes since their last visit get the new lists.
+    let app = App::new(&p.setup);
+    let database = p.setup.server.database();
+    let earlier = "UPDATE users SET access_changed_at = NULL, last_login_at = 1";
+    database.execute(earlier, []).unwrap();
+    let indexes = app.json("getIndexes", &key).await;
+    let before = indexes["indexes"]["lastModified"].as_i64().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    p.delete(&same[1]).await;
+    let indexes = app.json("getIndexes", &key).await;
+    assert!(indexes["indexes"]["lastModified"].as_i64().unwrap() > before);
+    assert_eq!(roles(&p, &key, "ann").await, (false, true, 1));
+
+    // Neither a restart nor turning the sync off brings back what it took.
+    let p = restart(p, &ROLES);
+    assert_eq!(roles(&p, &key, "ann").await, (false, true, 1));
+    let setup = p.setup.restart(&ROLES);
+    let answer = App::new(&setup)
+        .json("getUser", &format!("{key}&username=ann"))
+        .await;
+    assert_eq!(answer["user"]["adminRole"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_corrects_the_synced_groups() {
+    let p = Provisioner::start(Options::default()).await;
+    let created = p
+        .json(Method::POST, "/Users", Some(user("1", "ann", true)), 201)
+        .await;
+    let id = created["id"].as_str().unwrap();
+    let mut path = String::new();
+    for name in [ADMINS, "late"] {
+        let body = Some(group(name, name, &[id]));
+        let created = p.json(Method::POST, "/Groups", body, 201).await;
+        if name == ADMINS {
+            path = resource("Groups", &created);
+        }
+    }
+    let members = async |p: &Provisioner| {
+        let group = p.json(Method::GET, &path, None, 200).await;
+        group["members"].as_array().unwrap().len()
+    };
+    // The claims are newer than the last sync. The provider sees them in our groups, so it
+    // notices if they are outdated by the next sync.
+    let mut ann = p.setup.sign_in("1", "ann", &[]).await;
+    assert_eq!(ann.get("/admin").await.status, 403);
+    assert_eq!(members(&p).await, 0);
+    let mut ann = p.setup.sign_in("1", "ann", &[ADMINS]).await;
+    assert_eq!(ann.get("/admin").await.status, 200);
+    assert_eq!(members(&p).await, 1);
+    // Without a groups claim, the sync knows better.
+    let mut browser = p.setup.browser();
+    p.setup
+        .sign_in_with(&mut browser, ("1", "ann", &[]), |answer| {
+            answer.id_token["groups"] = Value::Null;
+            answer.userinfo["groups"] = Value::Null;
+        })
+        .await;
+    assert_eq!(browser.get("/admin").await.status, 200);
+    assert_eq!(members(&p).await, 1);
+    put_group(&p, &path, ADMINS, ADMINS, &[]).await;
+    assert_eq!(browser.get("/admin").await.status, 403);
+
+    // A group that was synced before the configuration named it counts from the next start.
+    let key = format!("apiKey={}", create_key(&mut browser, "phone").await);
+    restrict(&p.setup, r#"groups = ["other"]"#);
+    let p = restart(p, &[]);
+    assert_eq!(roles(&p, &key, "ann").await.2, 1);
+    restrict(&p.setup, r#"groups = ["late"]"#);
+    let p = restart(p, &[]);
+    assert_eq!(roles(&p, &key, "ann").await.2, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_the_allowed_group_blocks_an_account() {
+    let env = [("RUSTONIC_OIDC__ALLOWED_GROUP", "music")];
+    let p = restart(Provisioner::start(Options::default()).await, &env);
+    let created = p
+        .json(Method::POST, "/Users", Some(user("1", "ann", true)), 201)
+        .await;
+    let id = created["id"].as_str().unwrap();
+    // The group does not exist yet, so only the sign-in counts.
+    let mut ann = p.setup.sign_in("1", "ann", &["music"]).await;
+    let key = format!("apiKey={}", create_key(&mut ann, "phone").await);
+    let body = Some(group("music", "music", &[id]));
+    let created = p.json(Method::POST, "/Groups", body, 201).await;
+    let path = resource("Groups", &created);
+    assert!(ann.account().await.is_some());
+
+    let app = App::new(&p.setup);
+    put_group(&p, &path, "music", "music", &[]).await;
+    app.assert_error("ping", &key, 44).await;
+    assert!(ann.account().await.is_none());
+    put_group(&p, &path, "music", "music", &[id]).await;
+    assert_eq!(app.json("ping", &key).await["status"], "ok");
+
+    // A refused sign-in is newer than the sync, and stays refused after a restart.
+    let mut browser = p.setup.browser();
+    let page = p
+        .setup
+        .sign_in_with(&mut browser, ("1", "ann", &["other"]), |_| {})
+        .await;
+    assert_eq!(page.status, 403);
+    app.assert_error("ping", &key, 44).await;
+    let p = restart(p, &env);
+    App::new(&p.setup).assert_error("ping", &key, 44).await;
 }

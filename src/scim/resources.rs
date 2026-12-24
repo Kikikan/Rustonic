@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::auth::now;
+use crate::config::NamedGroups;
 use crate::db::scim::{self as db, Provision};
+use crate::db::synced_groups;
 use crate::time::date_time;
 
 use super::{Error, Mutation};
@@ -343,11 +345,12 @@ impl Input {
         connection: &Connection,
         issuer: &str,
         base: &str,
+        named: &NamedGroups,
         id: Option<i64>,
     ) -> Mutation<Value> {
         match self {
             Self::User(input) => save_user(connection, issuer, base, id, *input),
-            Self::Group(input) => save_group(connection, issuer, base, id, input),
+            Self::Group(input) => save_group(connection, issuer, base, named, id, input),
         }
     }
 }
@@ -433,6 +436,7 @@ fn save_group(
     connection: &Connection,
     issuer: &str,
     base: &str,
+    named: &NamedGroups,
     id: Option<i64>,
     input: GroupInput,
 ) -> Mutation<Value> {
@@ -493,11 +497,18 @@ fn save_group(
             id: id.unwrap_or_default(),
             external_id,
             display_name: input.display_name,
-            created: current.map_or(now, |group| group.created),
+            created: current.as_ref().map_or(now, |group| group.created),
             changed: now,
             members: members.into_iter().collect(),
         },
     )?;
+    let former = current.as_ref().map_or(&[][..], |group| &group.members);
+    if let Some(old) = &current
+        && old.display_name != group.display_name
+    {
+        synced_groups::apply(connection, issuer, named, &old.display_name, former, now)?;
+    }
+    synced_groups::apply(connection, issuer, named, &group.display_name, former, now)?;
     Ok(Ok(group_json(base, group)))
 }
 

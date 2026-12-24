@@ -117,9 +117,9 @@ pub async fn get_indexes(
             .filter(|&folder| viewer.may_use(folder))
             .collect(),
     };
-    // A user's folders can only change with a sign-in or a restart. Apps must then load the lists
-    // again.
-    let folders_since = state.library.opened_at().max(user.last_login());
+    // A user's folders can only change with a sign-in, the user sync or a restart. Apps must then
+    // load the lists again.
+    let folders_since = state.library.opened_at().max(user.access_since());
     let since = params.number("ifModifiedSince")?;
     let (last_change, top, songs) = read(state, move |connection| {
         let last_change = browse::last_change(connection)?
