@@ -16,6 +16,7 @@ trusted_proxies = ["10.0.0.0/8"]
 [[music_folder]]
 name = "Music"
 path = "/music"
+# groups = ["family"]                         # who may use the folder; without it, every user
 
 [scan]
 watch = true

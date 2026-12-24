@@ -2,6 +2,8 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use super::viewer::Viewer;
+
 pub mod playback;
 pub mod playlists;
 pub mod queue;
@@ -22,7 +24,12 @@ impl Media {
         }
     }
 
-    pub fn visible(self, connection: &Connection, id: i64) -> rusqlite::Result<bool> {
+    pub fn visible(
+        self,
+        connection: &Connection,
+        viewer: &Viewer,
+        id: i64,
+    ) -> rusqlite::Result<bool> {
         let query = match self {
             Self::Track => "SELECT 1 FROM tracks WHERE id = ?1 AND missing_since IS NULL",
             Self::Album => "SELECT 1 FROM albums WHERE id = ?1 AND song_count > 0",
@@ -32,7 +39,8 @@ impl Media {
                 OR EXISTS (SELECT 1 FROM album_artists JOIN tracks ON tracks.album_id = album_artists.album_id
                            WHERE artist_id = ?1 AND tracks.missing_since IS NULL))",
         };
-        connection.query_row(&format!("SELECT EXISTS ({query})"), [id], |row| row.get(0))
+        let query = viewer.query(&format!("SELECT EXISTS ({query})"));
+        connection.query_row(&query, [id], |row| row.get(0))
     }
 }
 
@@ -106,10 +114,14 @@ pub fn count_play(connection: &Connection, user: i64, track: i64, at: i64) -> ru
     Ok(())
 }
 
-pub fn track_duration(connection: &Connection, track: i64) -> rusqlite::Result<Option<i64>> {
+pub fn track_duration(
+    connection: &Connection,
+    viewer: &Viewer,
+    track: i64,
+) -> rusqlite::Result<Option<i64>> {
     connection
         .query_row(
-            "SELECT duration_ms FROM tracks WHERE id = ?1 AND missing_since IS NULL",
+            &viewer.query("SELECT duration_ms FROM tracks WHERE id = ?1 AND missing_since IS NULL"),
             [track],
             |row| row.get(0),
         )

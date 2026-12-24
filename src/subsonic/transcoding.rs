@@ -6,6 +6,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::AppState;
+use crate::db::viewer::Viewer;
 use crate::library::tags::{self, Format};
 use crate::transcode::{Codec, Properties, Target};
 
@@ -70,6 +71,7 @@ struct Decision {
 
 pub async fn get_transcode_decision(
     state: &AppState,
+    viewer: &Viewer,
     params: &Params,
     body: &[u8],
 ) -> Result<Element, ApiError> {
@@ -81,7 +83,7 @@ pub async fn get_transcode_decision(
     }
     let client: ClientInfo = serde_json::from_slice(body)
         .map_err(|error| ApiError::generic(format!("The capabilities are not valid: {error}")))?;
-    let track = streaming::media(state, params).await?;
+    let track = streaming::media(state, viewer, params).await?;
     let path = Path::new(&track.folder).join(&track.path);
     streaming::check_readable(&path).await?;
     let format = {

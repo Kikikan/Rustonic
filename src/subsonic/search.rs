@@ -5,6 +5,7 @@ use rusqlite::types::Value as Sql;
 
 use crate::AppState;
 use crate::db::browse::{self, VISIBLE_TRACK, album_in_folder};
+use crate::db::viewer::Viewer;
 use crate::library::names::fold;
 
 use super::browse::{folder_value, music_folder, read};
@@ -96,19 +97,20 @@ pub enum Version {
 
 pub async fn search(
     state: &AppState,
-    user: i64,
+    viewer: &Viewer,
     params: &Params,
     version: Version,
 ) -> Result<Element, ApiError> {
     let words = words(params.get("query").unwrap_or_default());
     let pages = Pages::read(params)?;
-    let folder = folder_value(music_folder(state, params)?);
+    let folder = folder_value(music_folder(state, viewer, params)?);
+    let viewer = viewer.clone();
     // Albums and songs are chosen first and described afterwards. Otherwise SQLite would collect
     // the details and play counts of everything that matches, only to show one page of it.
     let (artists, albums, songs) = read(state, move |connection| {
         let artists = browse::artists(
             connection,
-            user,
+            &viewer,
             &format!(
                 "WHERE {ARTIST_VISIBLE} AND {} ORDER BY artists.sort_name, artists.id
                  LIMIT ?2 OFFSET ?3",
@@ -118,7 +120,7 @@ pub async fn search(
         )?;
         let albums = browse::albums(
             connection,
-            user,
+            &viewer,
             &format!(
                 "WHERE albums.id IN (SELECT albums.id FROM albums
                      WHERE albums.song_count > 0 AND {} AND {}
@@ -131,7 +133,7 @@ pub async fn search(
         )?;
         let songs = browse::tracks(
             connection,
-            user,
+            &viewer,
             &format!(
                 "WHERE tracks.id IN (SELECT tracks.id FROM tracks
                      WHERE {VISIBLE_TRACK} AND (?1 IS NULL OR tracks.folder_id = ?1) AND {}
@@ -164,7 +166,11 @@ pub async fn search(
 }
 
 /// The first `search`: songs only, with every given field as more words to match.
-pub async fn search_old(state: &AppState, user: i64, params: &Params) -> Result<Element, ApiError> {
+pub async fn search_old(
+    state: &AppState,
+    viewer: &Viewer,
+    params: &Params,
+) -> Result<Element, ApiError> {
     let text: Vec<&str> = ["any", "artist", "album", "title"]
         .iter()
         .filter_map(|name| params.get(name))
@@ -179,17 +185,18 @@ pub async fn search_old(state: &AppState, user: i64, params: &Params) -> Result<
         matches("tracks.search_text", &words, 4)
     );
     let values = values(&Sql::Integer(newer_than), (count, offset), &words);
+    let viewer = viewer.clone();
     let (total, songs) = read(state, move |connection| {
         let total: i64 = connection.query_row(
-            &format!(
+            &viewer.query(&format!(
                 "SELECT count(*) FROM tracks {condition} AND ?2 IS NOT NULL AND ?3 IS NOT NULL"
-            ),
+            )),
             rusqlite::params_from_iter(&values),
             |row| row.get(0),
         )?;
         let songs = browse::tracks(
             connection,
-            user,
+            &viewer,
             &format!("{condition} ORDER BY tracks.sort_title, tracks.id LIMIT ?2 OFFSET ?3"),
             &values,
         )?;

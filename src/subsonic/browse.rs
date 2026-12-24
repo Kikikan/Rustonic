@@ -6,10 +6,12 @@ use std::collections::BTreeMap;
 use rusqlite::types::Value as Sql;
 
 use crate::AppState;
+use crate::auth::rest::RestUser;
 use crate::db::DbError;
 use crate::db::browse::{
     self, AlbumRow, ArtistRow, VISIBLE_ALBUM, VISIBLE_TRACK, album_in_folder, artist_has_albums,
 };
+use crate::db::viewer::Viewer;
 use crate::library::names::{IGNORED_ARTICLES, sort_name};
 
 use super::error::ApiError;
@@ -34,8 +36,12 @@ pub async fn read<T: Send + 'static>(
     state.db.read(work).await.map_err(database_error)
 }
 
-/// The `musicFolderId` parameter: one of the configured folders, or `None` for all of them.
-pub fn music_folder(state: &AppState, params: &Params) -> Result<Option<i64>, ApiError> {
+/// The `musicFolderId` parameter: one of the user's folders, or `None` for all of them.
+pub fn music_folder(
+    state: &AppState,
+    viewer: &Viewer,
+    params: &Params,
+) -> Result<Option<i64>, ApiError> {
     let Some(wanted) = params.number("musicFolderId")? else {
         return Ok(None);
     };
@@ -43,7 +49,7 @@ pub fn music_folder(state: &AppState, params: &Params) -> Result<Option<i64>, Ap
         .library
         .folders()
         .iter()
-        .any(|folder| folder.id == wanted);
+        .any(|folder| folder.id == wanted && viewer.may_use(wanted));
     if known {
         Ok(Some(wanted))
     } else {
@@ -80,11 +86,12 @@ fn index(items: Vec<(String, Element)>, list: &'static str) -> Vec<Element> {
         .collect()
 }
 
-pub fn get_music_folders(state: &AppState) -> Element {
+pub fn get_music_folders(state: &AppState, viewer: &Viewer) -> Element {
     let folders = state
         .library
         .folders()
         .iter()
+        .filter(|folder| viewer.may_use(folder.id))
         .map(|folder| {
             Element::new()
                 .attribute("id", folder.id)
@@ -96,21 +103,28 @@ pub fn get_music_folders(state: &AppState) -> Element {
 
 pub async fn get_indexes(
     state: &AppState,
-    user: i64,
+    user: &RestUser,
     params: &Params,
 ) -> Result<Element, ApiError> {
-    let folders: Vec<i64> = match music_folder(state, params)? {
+    let viewer = user.viewer().clone();
+    let folders: Vec<i64> = match music_folder(state, &viewer, params)? {
         Some(folder) => vec![folder],
         None => state
             .library
             .folders()
             .iter()
             .map(|folder| folder.id)
+            .filter(|&folder| viewer.may_use(folder))
             .collect(),
     };
+    // A user's folders can only change with a sign-in or a restart. Apps must then load the lists
+    // again.
+    let folders_since = state.library.opened_at().max(user.last_login());
     let since = params.number("ifModifiedSince")?;
     let (last_change, top, songs) = read(state, move |connection| {
-        let last_change = browse::last_change(connection)?.saturating_mul(1000);
+        let last_change = browse::last_change(connection)?
+            .max(folders_since)
+            .saturating_mul(1000);
         if since.is_some_and(|since| last_change <= since) {
             return Ok((last_change, Vec::new(), Vec::new()));
         }
@@ -122,12 +136,13 @@ pub async fn get_indexes(
             .join(",");
         let top = browse::directories(
             connection,
+            &viewer,
             &format!("WHERE parent_id IN ({roots_list}) AND missing_since IS NULL"),
             &[],
         )?;
         let songs = browse::tracks(
             connection,
-            user,
+            &viewer,
             &format!(
                 "WHERE tracks.directory_id IN ({roots_list}) AND {VISIBLE_TRACK} {TRACK_ORDER}"
             ),
@@ -161,14 +176,14 @@ pub async fn get_indexes(
 
 pub async fn get_music_directory(
     state: &AppState,
-    user: i64,
+    viewer: &Viewer,
     params: &Params,
 ) -> Result<Element, ApiError> {
     let wanted = params.required("id")?;
     let directory = match ItemId::parse(wanted) {
-        Some(ItemId::Directory(number)) => folder_directory(state, user, number).await?,
-        Some(ItemId::Artist(number)) => artist_directory(state, user, number).await?,
-        Some(ItemId::Album(number)) => album_directory(state, user, number).await?,
+        Some(ItemId::Directory(number)) => folder_directory(state, viewer, number).await?,
+        Some(ItemId::Artist(number)) => artist_directory(state, viewer, number).await?,
+        Some(ItemId::Album(number)) => album_directory(state, viewer, number).await?,
         _ => None,
     };
     let directory = directory.ok_or_else(|| not_found("Directory"))?;
@@ -177,21 +192,23 @@ pub async fn get_music_directory(
 
 async fn folder_directory(
     state: &AppState,
-    user: i64,
+    viewer: &Viewer,
     number: i64,
 ) -> Result<Option<Element>, ApiError> {
+    let viewer = viewer.clone();
     let found = read(state, move |connection| {
-        let Some(directory) = browse::directory(connection, number)? else {
+        let Some(directory) = browse::directory(connection, &viewer, number)? else {
             return Ok(None);
         };
         let children = browse::directories(
             connection,
+            &viewer,
             "WHERE parent_id = ?1 AND missing_since IS NULL",
             &[Sql::Integer(number)],
         )?;
         let songs = browse::tracks(
             connection,
-            user,
+            &viewer,
             &format!("WHERE tracks.directory_id = ?1 AND {VISIBLE_TRACK} {TRACK_ORDER}"),
             &[Sql::Integer(number)],
         )?;
@@ -218,10 +235,10 @@ async fn folder_directory(
 
 async fn artist_directory(
     state: &AppState,
-    user: i64,
+    viewer: &Viewer,
     number: i64,
 ) -> Result<Option<Element>, ApiError> {
-    let Some((artist, albums)) = artist_with_albums(state, user, number).await? else {
+    let Some((artist, albums)) = artist_with_albums(state, viewer, number).await? else {
         return Ok(None);
     };
     Ok(Some(
@@ -234,10 +251,10 @@ async fn artist_directory(
 
 async fn album_directory(
     state: &AppState,
-    user: i64,
+    viewer: &Viewer,
     number: i64,
 ) -> Result<Option<Element>, ApiError> {
-    let Some((album, songs)) = album_with_songs(state, user, number).await? else {
+    let Some((album, songs)) = album_with_songs(state, viewer, number).await? else {
         return Ok(None);
     };
     Ok(Some(
@@ -252,8 +269,9 @@ async fn album_directory(
     ))
 }
 
-pub async fn get_genres(state: &AppState) -> Result<Element, ApiError> {
-    let genres = read(state, browse::genres).await?;
+pub async fn get_genres(state: &AppState, viewer: &Viewer) -> Result<Element, ApiError> {
+    let viewer = viewer.clone();
+    let genres = read(state, move |connection| browse::genres(connection, &viewer)).await?;
     let list = genres
         .iter()
         .map(|genre| {
@@ -268,14 +286,15 @@ pub async fn get_genres(state: &AppState) -> Result<Element, ApiError> {
 
 pub async fn get_artists(
     state: &AppState,
-    user: i64,
+    viewer: &Viewer,
     params: &Params,
 ) -> Result<Element, ApiError> {
-    let folder = folder_value(music_folder(state, params)?);
+    let folder = folder_value(music_folder(state, viewer, params)?);
+    let viewer = viewer.clone();
     let artists = read(state, move |connection| {
         browse::artists(
             connection,
-            user,
+            &viewer,
             &format!(
                 "WHERE {} ORDER BY artists.sort_name, artists.id",
                 artist_has_albums(1)
@@ -298,13 +317,14 @@ pub async fn get_artists(
 /// other artists' albums gets those instead.
 async fn artist_with_albums(
     state: &AppState,
-    user: i64,
+    viewer: &Viewer,
     number: i64,
 ) -> Result<Option<(ArtistRow, Vec<AlbumRow>)>, ApiError> {
+    let viewer = viewer.clone();
     read(state, move |connection| {
         let Some(artist) = browse::artists(
             connection,
-            user,
+            &viewer,
             "WHERE artists.id = ?1",
             &[Sql::Integer(number)],
         )?
@@ -314,7 +334,7 @@ async fn artist_with_albums(
         let order = "ORDER BY coalesce(albums.year, 0), albums.sort_name, albums.id";
         let mut albums = browse::albums(
             connection,
-            user,
+            &viewer,
             &format!(
                 "WHERE {VISIBLE_ALBUM} AND albums.id IN
                      (SELECT album_id FROM album_artists WHERE artist_id = ?1) {order}"
@@ -324,7 +344,7 @@ async fn artist_with_albums(
         if albums.is_empty() {
             albums = browse::albums(
                 connection,
-                user,
+                &viewer,
                 &format!(
                     "WHERE {VISIBLE_ALBUM} AND albums.id IN (SELECT tracks.album_id FROM tracks
                          JOIN track_artists ON track_id = tracks.id
@@ -341,9 +361,13 @@ async fn artist_with_albums(
     .await
 }
 
-pub async fn get_artist(state: &AppState, user: i64, params: &Params) -> Result<Element, ApiError> {
+pub async fn get_artist(
+    state: &AppState,
+    viewer: &Viewer,
+    params: &Params,
+) -> Result<Element, ApiError> {
     let number = items::parse(params.required("id")?, ARTIST).ok_or_else(|| not_found("Artist"))?;
-    let (artist, albums) = artist_with_albums(state, user, number)
+    let (artist, albums) = artist_with_albums(state, viewer, number)
         .await?
         .ok_or_else(|| not_found("Artist"))?;
     let element =
@@ -353,13 +377,14 @@ pub async fn get_artist(state: &AppState, user: i64, params: &Params) -> Result<
 
 async fn album_with_songs(
     state: &AppState,
-    user: i64,
+    viewer: &Viewer,
     number: i64,
 ) -> Result<Option<(AlbumRow, Vec<browse::TrackRow>)>, ApiError> {
+    let viewer = viewer.clone();
     read(state, move |connection| {
         let Some(album) = browse::albums(
             connection,
-            user,
+            &viewer,
             &format!("WHERE albums.id = ?1 AND {VISIBLE_ALBUM}"),
             &[Sql::Integer(number)],
         )?
@@ -368,7 +393,7 @@ async fn album_with_songs(
         };
         let songs = browse::tracks(
             connection,
-            user,
+            &viewer,
             &format!("WHERE tracks.album_id = ?1 AND {VISIBLE_TRACK} {TRACK_ORDER}"),
             &[Sql::Integer(number)],
         )?;
@@ -377,22 +402,31 @@ async fn album_with_songs(
     .await
 }
 
-pub async fn get_album(state: &AppState, user: i64, params: &Params) -> Result<Element, ApiError> {
+pub async fn get_album(
+    state: &AppState,
+    viewer: &Viewer,
+    params: &Params,
+) -> Result<Element, ApiError> {
     let number = items::parse(params.required("id")?, ALBUM).ok_or_else(|| not_found("Album"))?;
-    let (album, songs) = album_with_songs(state, user, number)
+    let (album, songs) = album_with_songs(state, viewer, number)
         .await?
         .ok_or_else(|| not_found("Album"))?;
     let element = items::album_id3(&album).list("song", songs.iter().map(items::song).collect());
     Ok(envelope(true).child("album", element))
 }
 
-pub async fn get_song(state: &AppState, user: i64, params: &Params) -> Result<Element, ApiError> {
+pub async fn get_song(
+    state: &AppState,
+    viewer: &Viewer,
+    params: &Params,
+) -> Result<Element, ApiError> {
     let number =
         items::parse(params.required("id")?, items::TRACK).ok_or_else(|| not_found("Song"))?;
+    let viewer = viewer.clone();
     let song = read(state, move |connection| {
         browse::tracks(
             connection,
-            user,
+            &viewer,
             &format!("WHERE tracks.id = ?1 AND {VISIBLE_TRACK}"),
             &[Sql::Integer(number)],
         )

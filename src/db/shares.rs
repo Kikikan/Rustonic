@@ -2,6 +2,9 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use super::users;
+use super::viewer::Viewer;
+
 pub const SELECTOR_LENGTH: usize = 16;
 /// The random part of a link that finds its share.
 pub type Selector = [u8; SELECTOR_LENGTH];
@@ -90,12 +93,12 @@ pub fn list(connection: &Connection, user: i64, only: Option<i64>) -> rusqlite::
         .collect()
 }
 
-/// The shown tracks of a share, in order.
-pub fn tracks(connection: &Connection, share: i64) -> rusqlite::Result<Vec<i64>> {
-    let mut statement = connection.prepare_cached(
+/// The tracks of a share that its owner may still see, in order.
+pub fn tracks(connection: &Connection, owner: &Viewer, share: i64) -> rusqlite::Result<Vec<i64>> {
+    let mut statement = connection.prepare_cached(&owner.query(
         "SELECT track_id FROM share_tracks JOIN tracks ON tracks.id = track_id
          WHERE share_id = ?1 AND missing_since IS NULL ORDER BY position",
-    )?;
+    ))?;
     statement.query_map([share], |row| row.get(0))?.collect()
 }
 
@@ -149,6 +152,9 @@ pub fn list_for_admin(connection: &Connection) -> rusqlite::Result<Vec<(Share, S
 /// A share that someone opens, and what its owner may do.
 pub struct Opened {
     pub share: Share,
+    pub owner: i64,
+    pub owner_is_admin: bool,
+    pub owner_folder_groups: Vec<String>,
     pub owner_last_login: Option<i64>,
     pub owner_group: Option<String>,
 }
@@ -162,7 +168,8 @@ pub fn open(
     connection
         .query_row(
             &format!(
-                "SELECT {COLUMNS}, last_login_at, share_group
+                "SELECT {COLUMNS}, last_login_at, share_group,
+                     users.id, is_admin, folder_groups
                  FROM shares JOIN users ON users.id = user_id
                  WHERE selector = ?1 AND expires_at > ?2
                      AND active = 1 AND sign_in_refused = 0 AND deleted_at IS NULL"
@@ -173,6 +180,9 @@ pub fn open(
                     share: Share::from_row(row)?,
                     owner_last_login: row.get(8)?,
                     owner_group: row.get(9)?,
+                    owner: row.get(10)?,
+                    owner_is_admin: row.get(11)?,
+                    owner_folder_groups: users::folder_groups(row, 12)?,
                 })
             },
         )
@@ -188,15 +198,16 @@ pub struct Song {
     pub artwork_id: Option<i64>,
 }
 
-pub fn songs(connection: &Connection, share: i64) -> rusqlite::Result<Vec<Song>> {
-    let mut statement = connection.prepare_cached(
+/// The songs of a share that its owner may still see.
+pub fn songs(connection: &Connection, owner: &Viewer, share: i64) -> rusqlite::Result<Vec<Song>> {
+    let mut statement = connection.prepare_cached(&owner.query(
         "SELECT position, title, tracks.artist_name, albums.name,
              coalesce(directories.artwork_id, tracks.artwork_id, albums.artwork_id)
          FROM share_tracks JOIN tracks ON tracks.id = track_id
              JOIN albums ON albums.id = tracks.album_id
              JOIN directories ON directories.id = tracks.directory_id
          WHERE share_id = ?1 AND tracks.missing_since IS NULL ORDER BY position",
-    )?;
+    ))?;
     statement
         .query_map([share], |row| {
             Ok(Song {
@@ -259,6 +270,7 @@ mod tests {
             username: None,
             is_admin: false,
             share_group: Some("sharers".to_owned()),
+            folder_groups: Vec::new(),
             scim: true,
         };
         let user = sign_in(&connection, &profile, NOW).unwrap().unwrap();

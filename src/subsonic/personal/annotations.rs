@@ -6,6 +6,7 @@ use crate::AppState;
 use crate::auth::{now, rest::RestUser};
 use crate::db::browse::{self, VISIBLE_TRACK};
 use crate::db::personal::{self, Edit, Media};
+use crate::db::viewer::Viewer;
 use crate::library::names::fold;
 
 use super::super::browse::{albums_in_folder, folder_value, music_folder, read};
@@ -50,7 +51,7 @@ pub async fn star(
     if targets.is_empty() {
         return Err(ApiError::missing("id, albumId or artistId"));
     }
-    edit(state, user.id(), targets, Edit::Star(add.then(now))).await
+    edit(state, user.viewer(), targets, Edit::Star(add.then(now))).await
 }
 
 pub async fn set_rating(
@@ -65,7 +66,7 @@ pub async fn set_rating(
     }
     edit(
         state,
-        user.id(),
+        user.viewer(),
         vec![target],
         Edit::Rate((rating > 0).then_some(rating)),
     )
@@ -74,16 +75,17 @@ pub async fn set_rating(
 
 async fn edit(
     state: &AppState,
-    user: i64,
+    viewer: &Viewer,
     targets: Vec<(Media, i64)>,
     edit: Edit,
 ) -> Result<Element, ApiError> {
+    let viewer = viewer.clone();
     write(state, move |connection| {
         for (media, id) in targets {
-            if !media.visible(connection, id)? {
+            if !media.visible(connection, &viewer, id)? {
                 return Ok(Err(not_found("Media")));
             }
-            personal::annotate(connection, user, media, id, &edit)?;
+            personal::annotate(connection, viewer.user(), media, id, &edit)?;
         }
         Ok(Ok(envelope(true)))
     })
@@ -96,25 +98,25 @@ pub async fn get_starred(
     params: &Params,
     tags: bool,
 ) -> Result<Element, ApiError> {
-    let folder = [folder_value(music_folder(state, params)?)];
-    let user = user.id();
+    let folder = [folder_value(music_folder(state, user.viewer(), params)?)];
+    let viewer = user.viewer().clone();
     let (artists, albums, songs) = super::snapshot(state, move |connection| {
         let order = "AND personal.starred_at IS NOT NULL ORDER BY personal.starred_at DESC";
         let artists = browse::artists(
             connection,
-            user,
+            &viewer,
             &format!("WHERE {ARTIST_VISIBLE} {order}, artists.id"),
             &folder,
         )?;
         let albums = browse::albums(
             connection,
-            user,
+            &viewer,
             &format!("WHERE {} {order}, albums.id", albums_in_folder()),
             &folder,
         )?;
         let songs = browse::tracks(
             connection,
-            user,
+            &viewer,
             &format!(
                 "WHERE {VISIBLE_TRACK} AND (?1 IS NULL OR tracks.folder_id = ?1) {order}, tracks.id"
             ),
@@ -158,11 +160,11 @@ pub async fn get_top_songs(
         ),
     };
     let count = params.limited("count", 50, MAX_LIST)?;
-    let user = user.id();
+    let viewer = user.viewer().clone();
     let songs = read(state, move |connection| {
         browse::tracks(
             connection,
-            user,
+            &viewer,
             &format!(
                 "WHERE {VISIBLE_TRACK} AND personal.play_count > 0 AND EXISTS (
            SELECT 1 FROM track_artists JOIN artists ON artists.id = track_artists.artist_id

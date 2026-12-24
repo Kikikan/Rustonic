@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use super::personal::{Annotation, Media};
+use super::viewer::Viewer;
 use crate::library::tags::ReplayGain;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
@@ -123,13 +124,23 @@ pub fn album_in_folder(n: usize) -> String {
 /// Tracks matching `rest`, a `WHERE` clause with ordering and limits.
 pub fn tracks(
     connection: &Connection,
-    user: i64,
+    viewer: &Viewer,
     rest: &str,
     values: &[Value],
 ) -> rusqlite::Result<Vec<TrackRow>> {
-    let query = personal_query(TRACK_COLUMNS, "tracks", Media::Track, rest, values.len());
+    let query = personal_query(
+        viewer,
+        TRACK_COLUMNS,
+        "tracks",
+        Media::Track,
+        rest,
+        values.len(),
+    );
     let mut statement = connection.prepare_cached(&query)?;
-    let rows = statement.query_map(bound_values(values, &Value::Integer(user)), track_row)?;
+    let rows = statement.query_map(
+        bound_values(values, &Value::Integer(viewer.user())),
+        track_row,
+    )?;
     let mut tracks = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     if tracks.is_empty() {
         return Ok(tracks);
@@ -210,30 +221,40 @@ fn track_row(row: &Row<'_>) -> rusqlite::Result<TrackRow> {
 /// Albums matching `rest`, a `WHERE` clause with ordering and limits.
 pub fn albums(
     connection: &Connection,
-    user: i64,
+    viewer: &Viewer,
     rest: &str,
     values: &[Value],
 ) -> rusqlite::Result<Vec<AlbumRow>> {
-    let query = personal_query(ALBUM_COLUMNS, "albums", Media::Album, rest, values.len());
+    let query = personal_query(
+        viewer,
+        ALBUM_COLUMNS,
+        "albums",
+        Media::Album,
+        rest,
+        values.len(),
+    );
     let mut statement = connection.prepare_cached(&query)?;
-    let rows = statement.query_map(bound_values(values, &Value::Integer(user)), |row| {
-        Ok(AlbumRow {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            artist_name: row.get(2)?,
-            year: row.get(3)?,
-            compilation: row.get(4)?,
-            musicbrainz_id: row.get(5)?,
-            artwork_id: row.get(6)?,
-            created_at: row.get(7)?,
-            song_count: row.get(8)?,
-            duration_ms: row.get(9)?,
-            genre: row.get(10)?,
-            artists: Vec::new(),
-            genres: Vec::new(),
-            annotation: Annotation::read(row, 11)?,
-        })
-    })?;
+    let rows = statement.query_map(
+        bound_values(values, &Value::Integer(viewer.user())),
+        |row| {
+            Ok(AlbumRow {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                artist_name: row.get(2)?,
+                year: row.get(3)?,
+                compilation: row.get(4)?,
+                musicbrainz_id: row.get(5)?,
+                artwork_id: row.get(6)?,
+                created_at: row.get(7)?,
+                song_count: row.get(8)?,
+                duration_ms: row.get(9)?,
+                genre: row.get(10)?,
+                artists: Vec::new(),
+                genres: Vec::new(),
+                annotation: Annotation::read(row, 11)?,
+            })
+        },
+    )?;
     let mut albums = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     if albums.is_empty() {
         return Ok(albums);
@@ -249,12 +270,12 @@ pub fn albums(
     )?;
     let mut genres = text_lists(
         connection,
-        &format!(
+        &viewer.query(&format!(
             "SELECT album_id, genres.name FROM tracks
              JOIN track_genres ON track_id = tracks.id JOIN genres ON genres.id = genre_id
              WHERE album_id IN ({ids}) AND {VISIBLE_TRACK}
              GROUP BY album_id, genres.id ORDER BY album_id, min(track_genres.position), genres.name"
-        ),
+        )),
     )?;
     for album in &mut albums {
         album.artists = artists.remove(&album.id).unwrap_or_default();
@@ -266,25 +287,36 @@ pub fn albums(
 /// Artists matching `rest`, a `WHERE` clause with ordering and limits.
 pub fn artists(
     connection: &Connection,
-    user: i64,
+    viewer: &Viewer,
     rest: &str,
     values: &[Value],
 ) -> rusqlite::Result<Vec<ArtistRow>> {
-    let query = personal_query(ARTIST_COLUMNS, "artists", Media::Artist, rest, values.len());
+    let query = personal_query(
+        viewer,
+        ARTIST_COLUMNS,
+        "artists",
+        Media::Artist,
+        rest,
+        values.len(),
+    );
     let mut statement = connection.prepare_cached(&query)?;
-    let rows = statement.query_map(bound_values(values, &Value::Integer(user)), |row| {
-        Ok(ArtistRow {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            musicbrainz_id: row.get(2)?,
-            album_count: row.get(3)?,
-            annotation: Annotation::read(row, 4)?,
-        })
-    })?;
+    let rows = statement.query_map(
+        bound_values(values, &Value::Integer(viewer.user())),
+        |row| {
+            Ok(ArtistRow {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                musicbrainz_id: row.get(2)?,
+                album_count: row.get(3)?,
+                annotation: Annotation::read(row, 4)?,
+            })
+        },
+    )?;
     rows.collect()
 }
 
 fn personal_query(
+    viewer: &Viewer,
     columns: &str,
     table: &str,
     media: Media,
@@ -292,8 +324,11 @@ fn personal_query(
     parameters: usize,
 ) -> String {
     let subject = media.column();
+    let tables = viewer
+        .tables()
+        .map_or_else(String::new, |tables| format!(", {tables}"));
     format!(
-        "WITH personal_user(id) AS (VALUES (?{}))
+        "WITH personal_user(id) AS (VALUES (?{})){tables}
          {columns} CROSS JOIN personal_user
          LEFT JOIN annotations AS personal
             ON personal.{subject} = {table}.id AND personal.user_id = personal_user.id
@@ -316,9 +351,14 @@ pub fn artist_has_albums(folder: usize) -> String {
     )
 }
 
-pub fn directory(connection: &Connection, id: i64) -> rusqlite::Result<Option<DirectoryRow>> {
+pub fn directory(
+    connection: &Connection,
+    viewer: &Viewer,
+    id: i64,
+) -> rusqlite::Result<Option<DirectoryRow>> {
     let mut found = directories(
         connection,
+        viewer,
         "WHERE directories.id = ?1 AND directories.missing_since IS NULL",
         &[Value::Integer(id)],
     )?;
@@ -328,15 +368,16 @@ pub fn directory(connection: &Connection, id: i64) -> rusqlite::Result<Option<Di
 /// Folders matching `rest`, a `WHERE` clause with ordering and limits.
 pub fn directories(
     connection: &Connection,
+    viewer: &Viewer,
     rest: &str,
     values: &[Value],
 ) -> rusqlite::Result<Vec<DirectoryRow>> {
     // The oldest track tells when a folder appeared.
-    let mut statement = connection.prepare_cached(&format!(
+    let mut statement = connection.prepare_cached(&viewer.query(&format!(
         "SELECT directories.id, directories.parent_id, directories.name, directories.artwork_id,
              (SELECT min(created_at) FROM tracks WHERE directory_id = directories.id)
          FROM directories {rest}"
-    ))?;
+    )))?;
     let rows = statement.query_map(params_from_iter(values), |row| {
         Ok(DirectoryRow {
             id: row.get(0)?,
@@ -360,14 +401,14 @@ pub fn root_directories(connection: &Connection, folders: &[i64]) -> rusqlite::R
     rows.collect()
 }
 
-pub fn genres(connection: &Connection) -> rusqlite::Result<Vec<GenreRow>> {
-    let mut statement = connection.prepare_cached(
+pub fn genres(connection: &Connection, viewer: &Viewer) -> rusqlite::Result<Vec<GenreRow>> {
+    let mut statement = connection.prepare_cached(&viewer.query(
         "SELECT genres.name, count(DISTINCT tracks.id), count(DISTINCT tracks.album_id)
          FROM genres JOIN track_genres ON genre_id = genres.id
              JOIN tracks ON tracks.id = track_id
          WHERE tracks.missing_since IS NULL
          GROUP BY genres.id ORDER BY genres.name",
-    )?;
+    ))?;
     let rows = statement.query_map([], |row| {
         Ok(GenreRow {
             name: row.get(0)?,
@@ -390,11 +431,17 @@ pub fn last_change(connection: &Connection) -> rusqlite::Result<i64> {
 /// The image of an album, track, folder or artist, after the same choices as in lists.
 pub fn artwork_of(
     connection: &Connection,
+    viewer: &Viewer,
     kind: ArtworkOwner,
     id: i64,
 ) -> rusqlite::Result<Option<i64>> {
     let sql = match kind {
-        ArtworkOwner::Artwork => "SELECT id FROM artwork WHERE id = ?1",
+        // The image of something that is shown.
+        ArtworkOwner::Artwork => {
+            "SELECT id FROM artwork WHERE id = ?1
+                 AND (EXISTS (SELECT 1 FROM tracks WHERE artwork_id = ?1)
+                     OR EXISTS (SELECT 1 FROM directories WHERE artwork_id = ?1))"
+        }
         ArtworkOwner::Album => "SELECT artwork_id FROM albums WHERE id = ?1",
         ArtworkOwner::Track => {
             "SELECT coalesce(directories.artwork_id, tracks.artwork_id, albums.artwork_id)
@@ -411,7 +458,7 @@ pub fn artwork_of(
         }
     };
     let found: Option<Option<i64>> = connection
-        .query_row(sql, [id], |row| row.get(0))
+        .query_row(&viewer.query(sql), [id], |row| row.get(0))
         .optional()?;
     Ok(found.flatten())
 }

@@ -37,7 +37,7 @@ work with and without `.view`, through GET and form POST, and in XML, JSON and J
 
 | Method | Status | Notes |
 |---|---|---|
-| `getMusicFolders` | Works | |
+| `getMusicFolders` | Works | Only the folders that the caller may use, as in every other method |
 | `getIndexes` | Works | The real folders |
 | `getMusicDirectory` | Works | Also opens album and artist IDs |
 | `getGenres` | Works | |
@@ -145,7 +145,6 @@ work with and without `.view`, through GET and form POST, and in XML, JSON and J
 
 ## Known gaps
 
-- Every user can use every music folder.
 - Conversions give MP3 or Opus with one or two channels, not AAC or FLAC.
 - `ARTISTSORT` and similar tags are not used for sorting.
 - Artists are only split if the file has several artist tags. `A & B` in one tag is one artist.

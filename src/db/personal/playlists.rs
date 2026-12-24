@@ -1,5 +1,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use crate::db::viewer::Viewer;
+
 pub struct Playlist {
     pub id: i64,
     pub owner_id: i64,
@@ -38,22 +40,28 @@ fn row(row: &Row<'_>) -> rusqlite::Result<Playlist> {
 
 pub fn list(
     connection: &Connection,
-    user: i64,
+    viewer: &Viewer,
     owner: Option<&str>,
 ) -> rusqlite::Result<Vec<Playlist>> {
-    let mut statement = connection.prepare_cached(&format!(
+    let mut statement = connection.prepare_cached(&viewer.query(&format!(
         "{SUMMARY}
         AND (?2 IS NULL OR u.username = ?2 COLLATE NOCASE)
         GROUP BY p.id ORDER BY p.name COLLATE NOCASE, p.id"
-    ))?;
-    statement.query_map(params![user, owner], row)?.collect()
+    )))?;
+    statement
+        .query_map(params![viewer.user(), owner], row)?
+        .collect()
 }
 
-pub fn get(connection: &Connection, user: i64, id: i64) -> rusqlite::Result<Option<Playlist>> {
+pub fn get(
+    connection: &Connection,
+    viewer: &Viewer,
+    id: i64,
+) -> rusqlite::Result<Option<Playlist>> {
     connection
         .query_row(
-            &format!("{SUMMARY} AND p.id = ?2 GROUP BY p.id"),
-            params![user, id],
+            &viewer.query(&format!("{SUMMARY} AND p.id = ?2 GROUP BY p.id")),
+            params![viewer.user(), id],
             row,
         )
         .optional()
@@ -70,12 +78,16 @@ pub fn owner(connection: &Connection, user: i64, id: i64) -> rusqlite::Result<Op
         .optional()
 }
 
-pub fn entries(connection: &Connection, playlist: i64) -> rusqlite::Result<Vec<(i64, i64)>> {
-    let mut statement = connection.prepare_cached(
+pub fn entries(
+    connection: &Connection,
+    viewer: &Viewer,
+    playlist: i64,
+) -> rusqlite::Result<Vec<(i64, i64)>> {
+    let mut statement = connection.prepare_cached(&viewer.query(
         "SELECT pt.position, pt.track_id FROM playlist_tracks AS pt
          JOIN tracks ON tracks.id = pt.track_id AND tracks.missing_since IS NULL
          WHERE pt.playlist_id = ?1 ORDER BY pt.position",
-    )?;
+    ))?;
     statement
         .query_map([playlist], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect()

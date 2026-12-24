@@ -7,6 +7,7 @@ mod api;
 mod backup;
 mod browse;
 mod endpoints;
+mod folders;
 mod harness;
 mod info;
 mod library;

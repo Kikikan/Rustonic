@@ -3,6 +3,7 @@ use rusqlite::Connection;
 use crate::AppState;
 use crate::auth::{now, rest::RestUser};
 use crate::db::personal::playlists::{self as db, Changes, Playlist};
+use crate::db::viewer::Viewer;
 use crate::time::date_time;
 
 use super::super::error::ApiError;
@@ -31,12 +32,16 @@ fn summary(row: &Playlist, user: i64) -> Element {
         .attribute("duration", items::seconds(row.duration))
 }
 
-fn detail(connection: &Connection, user: i64, playlist: i64) -> rusqlite::Result<Option<Element>> {
-    let Some(row) = db::get(connection, user, playlist)? else {
+fn detail(
+    connection: &Connection,
+    viewer: &Viewer,
+    playlist: i64,
+) -> rusqlite::Result<Option<Element>> {
+    let Some(row) = db::get(connection, viewer, playlist)? else {
         return Ok(None);
     };
-    let entries = db::entries(connection, playlist)?;
-    let songs = tracks_by_id(connection, user, entries.iter().map(|&(_, track)| track))?;
+    let entries = db::entries(connection, viewer, playlist)?;
+    let songs = tracks_by_id(connection, viewer, entries.iter().map(|&(_, track)| track))?;
     let elements = entries
         .iter()
         .filter_map(|&(_, track)| songs.get(&track))
@@ -44,7 +49,7 @@ fn detail(connection: &Connection, user: i64, playlist: i64) -> rusqlite::Result
         .collect();
     Ok(Some(envelope(true).child(
         "playlist",
-        summary(&row, user).list("entry", elements),
+        summary(&row, viewer.user()).list("entry", elements),
     )))
 }
 
@@ -69,9 +74,10 @@ pub async fn get_playlists(
             "Only administrators can filter playlists by username.",
         ));
     }
+    let viewer = user.viewer().clone();
     let user = user.id();
     let rows = snapshot(state, move |connection| {
-        db::list(connection, user, owner.as_deref())
+        db::list(connection, &viewer, owner.as_deref())
     })
     .await?;
     Ok(envelope(true).child(
@@ -89,8 +95,8 @@ pub async fn get_playlist(
     params: &Params,
 ) -> Result<Element, ApiError> {
     let id = playlist_id(params.required("id")?)?;
-    let user = user.id();
-    snapshot(state, move |connection| detail(connection, user, id))
+    let viewer = user.viewer().clone();
+    snapshot(state, move |connection| detail(connection, &viewer, id))
         .await?
         .ok_or_else(|| not_found("Playlist"))
 }
@@ -107,9 +113,10 @@ pub async fn create_playlist(
     }
     .map(str::to_owned);
     let tracks = track_ids(params, "songId")?;
+    let viewer = user.viewer().clone();
     let user = user.id();
     write(state, move |connection| {
-        if !validate_tracks(connection, &tracks)? {
+        if !validate_tracks(connection, &viewer, &tracks)? {
             return Ok(Err(not_found("Song")));
         }
         let playlist = if let Some(id) = existing {
@@ -133,7 +140,7 @@ pub async fn create_playlist(
             db::create(connection, user, name.as_deref().unwrap_or_default(), now())?
         };
         db::append(connection, playlist, &tracks)?;
-        Ok(detail(connection, user, playlist)?.ok_or_else(|| not_found("Playlist")))
+        Ok(detail(connection, &viewer, playlist)?.ok_or_else(|| not_found("Playlist")))
     })
     .await
 }
@@ -158,16 +165,17 @@ pub async fn update_playlist(
                 .map_err(|_| ApiError::generic("Invalid playlist index."))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let viewer = user.viewer().clone();
     let user = user.id();
     write(state, move |connection| {
         if let Err(error) = writable(connection, user, playlist)? {
             return Ok(Err(error));
         }
-        if !validate_tracks(connection, &tracks)? {
+        if !validate_tracks(connection, &viewer, &tracks)? {
             return Ok(Err(not_found("Song")));
         }
         if !indexes.is_empty() {
-            let entries = db::entries(connection, playlist)?;
+            let entries = db::entries(connection, &viewer, playlist)?;
             let positions = indexes
                 .iter()
                 .map(|&i| entries.get(i).map(|&(position, _)| position))

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::personal::Media;
+use super::viewer::Viewer;
 use crate::library::names::{fold, sort_name};
 use crate::library::tags::{Image, ReplayGain};
 
@@ -62,10 +63,14 @@ impl OriginalTrack {
     }
 }
 
-pub fn original_track(connection: &Connection, id: i64) -> rusqlite::Result<Option<OriginalTrack>> {
+pub fn original_track(
+    connection: &Connection,
+    viewer: &Viewer,
+    id: i64,
+) -> rusqlite::Result<Option<OriginalTrack>> {
     connection
         .query_row(
-            &format!("{ORIGINAL_TRACK} AND tracks.id = ?1"),
+            &viewer.query(&format!("{ORIGINAL_TRACK} AND tracks.id = ?1")),
             [id],
             OriginalTrack::from_row,
         )
@@ -75,12 +80,13 @@ pub fn original_track(connection: &Connection, id: i64) -> rusqlite::Result<Opti
 /// Tracks with exactly this title, which must be folded.
 pub fn tracks_with_title(
     connection: &Connection,
+    viewer: &Viewer,
     title: &str,
 ) -> rusqlite::Result<Vec<OriginalTrack>> {
     // The search text begins with the title. What follows it is checked below.
-    let mut statement = connection.prepare(&format!(
+    let mut statement = connection.prepare(&viewer.query(&format!(
         "{ORIGINAL_TRACK} AND substr(search_text, 1, length(?1)) = ?1 ORDER BY tracks.id"
-    ))?;
+    )))?;
     let rows = statement.query_map([title], OriginalTrack::from_row)?;
     rows.filter(|track| {
         track
@@ -92,6 +98,28 @@ pub fn tracks_with_title(
 
 /// Missing files are removed after this many seconds, 30 days.
 pub const PURGE_AFTER: i64 = 30 * 24 * 60 * 60;
+
+/// What the scanner stores about albums and artists. Users who may not use every music folder get
+/// the same from the songs that they may see.
+pub const ALBUM_ARTWORK: &str = "(SELECT coalesce(directories.artwork_id, tracks.artwork_id)
+    FROM tracks JOIN directories ON directories.id = tracks.directory_id
+    WHERE tracks.album_id = albums.id AND tracks.missing_since IS NULL
+    ORDER BY coalesce(directories.artwork_id, tracks.artwork_id) IS NULL,
+        coalesce(tracks.disc_number, 0), coalesce(tracks.track_number, 0), tracks.path
+    LIMIT 1)";
+pub const ALBUM_SONG_COUNT: &str = "(SELECT count(*) FROM tracks
+    WHERE tracks.album_id = albums.id AND tracks.missing_since IS NULL)";
+pub const ALBUM_DURATION: &str = "(SELECT coalesce(sum(tracks.duration_ms), 0) FROM tracks
+    WHERE tracks.album_id = albums.id AND tracks.missing_since IS NULL)";
+pub const ALBUM_GENRE: &str = "(SELECT genres.name FROM tracks
+    JOIN track_genres ON track_id = tracks.id JOIN genres ON genres.id = genre_id
+    WHERE tracks.album_id = albums.id AND tracks.missing_since IS NULL
+    ORDER BY coalesce(tracks.disc_number, 0), coalesce(tracks.track_number, 0), tracks.path,
+        track_genres.position
+    LIMIT 1)";
+pub const ARTIST_ALBUM_COUNT: &str = "(SELECT count(DISTINCT album_id) FROM album_artists
+    JOIN albums ON albums.id = album_id
+    WHERE artist_id = artists.id AND albums.song_count > 0)";
 
 /// Track artists and album artists.
 const ROLE_ARTIST: &str = "artist";
@@ -474,7 +502,8 @@ fn move_artist_annotations(
         return Ok(());
     }
     for (&old, &new) in old.iter().zip(new) {
-        if old != new && !Media::Artist.visible(connection, old)? {
+        // The scanner sees every folder, and no user has the ID 0.
+        if old != new && !Media::Artist.visible(connection, &Viewer::new(0, None), old)? {
             move_annotations(connection, Media::Artist, old, new)?;
         }
     }
@@ -578,16 +607,7 @@ fn upsert_artist(
 /// After a scan: chooses album covers, removes files missing for too long, and removes
 /// albums, artists, genres and images that nothing refers to any more.
 pub fn finish(connection: &Connection, now: i64) -> rusqlite::Result<()> {
-    connection.execute_batch(
-        "UPDATE albums SET artwork_id = (
-             SELECT coalesce(directories.artwork_id, tracks.artwork_id)
-             FROM tracks JOIN directories ON directories.id = tracks.directory_id
-             WHERE tracks.album_id = albums.id AND tracks.missing_since IS NULL
-             ORDER BY coalesce(directories.artwork_id, tracks.artwork_id) IS NULL,
-                 coalesce(tracks.disc_number, 0), coalesce(tracks.track_number, 0), tracks.path
-             LIMIT 1
-         );",
-    )?;
+    connection.execute_batch(&format!("UPDATE albums SET artwork_id = {ALBUM_ARTWORK};"))?;
     let limit = now - PURGE_AFTER;
     connection.execute("DELETE FROM tracks WHERE missing_since <= ?1", [limit])?;
     connection.execute(
@@ -595,21 +615,10 @@ pub fn finish(connection: &Connection, now: i64) -> rusqlite::Result<()> {
              AND NOT EXISTS (SELECT 1 FROM tracks WHERE tracks.directory_id = directories.id)",
         [limit],
     )?;
-    connection.execute_batch(
-        "UPDATE albums SET
-             song_count = (SELECT count(*) FROM tracks
-                 WHERE album_id = albums.id AND missing_since IS NULL),
-             duration_ms = (SELECT coalesce(sum(duration_ms), 0) FROM tracks
-                 WHERE album_id = albums.id AND missing_since IS NULL),
-             genre = (SELECT genres.name FROM tracks
-                 JOIN track_genres ON track_id = tracks.id JOIN genres ON genres.id = genre_id
-                 WHERE album_id = albums.id AND missing_since IS NULL
-                 ORDER BY coalesce(disc_number, 0), coalesce(track_number, 0), tracks.path,
-                     track_genres.position
-                 LIMIT 1);
-         UPDATE artists SET album_count = (SELECT count(DISTINCT album_id) FROM album_artists
-             JOIN albums ON albums.id = album_id
-             WHERE artist_id = artists.id AND albums.song_count > 0);
+    connection.execute_batch(&format!(
+        "UPDATE albums SET song_count = {ALBUM_SONG_COUNT}, duration_ms = {ALBUM_DURATION},
+             genre = {ALBUM_GENRE};
+         UPDATE artists SET album_count = {ARTIST_ALBUM_COUNT};
          DELETE FROM albums WHERE NOT EXISTS
              (SELECT 1 FROM tracks WHERE tracks.album_id = albums.id);
          DELETE FROM artists WHERE
@@ -621,7 +630,7 @@ pub fn finish(connection: &Connection, now: i64) -> rusqlite::Result<()> {
              NOT EXISTS (SELECT 1 FROM tracks WHERE artwork_id = artwork.id)
              AND NOT EXISTS (SELECT 1 FROM albums WHERE artwork_id = artwork.id)
              AND NOT EXISTS (SELECT 1 FROM directories WHERE artwork_id = artwork.id);",
-    )
+    ))
 }
 
 /// Tracks that are not missing.
@@ -666,6 +675,6 @@ pub fn set_unreadable_files(
 }
 
 /// IDs for an `IN (...)` list. They are numbers, so they need no quoting.
-fn id_list(ids: &[i64]) -> String {
+pub(super) fn id_list(ids: &[i64]) -> String {
     ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
 }

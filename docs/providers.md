@@ -24,6 +24,19 @@ People should be let in at the provider. `allowed_group` is for providers that c
 of `admin_group` are administrators; this is updated at every sign-in. So is the membership of
 `shares.allowed_group`, whose members may share music.
 
+A music folder can also name groups, and then only their members and administrators can use it:
+
+```toml
+[[music_folder]]
+name = "Family"
+path = "/music/family"
+groups = ["family"]
+```
+
+These groups are read at sign-in too, not from the user sync. Someone who joins or leaves a group has to
+sign in again on the web page before that changes what their apps show. `oidc.max_login_age` sets how long
+that can take at most. The administrator page lists the folders of each user.
+
 Do not put a forward-auth check in front of `/rest` or `/scim`, because music apps and the user sync
 cannot pass it.
 
@@ -46,7 +59,8 @@ scopes = ["openid", "profile", "email", "groups"]
 admin_group = "music-admins"
 ```
 
-Users can untick `groups` when they sign in. They are then not administrators until they sign in again.
+Users can untick `groups` when they sign in. They are then not administrators until
+they sign in again, and see only the music folders that are open to everyone.
 
 **User sync:** turn on **SCIM provisioning** in Pocket ID's features and set `scim.token_file` in
 Rustonic. On the client's **SCIM** tab, enter `https://music.example.com/scim/v2` and the same token.

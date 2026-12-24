@@ -21,6 +21,7 @@ use rusqlite::Connection;
 use crate::AppState;
 use crate::db::browse::{self, TrackRow, VISIBLE_TRACK};
 use crate::db::personal::Media;
+use crate::db::viewer::Viewer;
 
 use super::browse::{database_error, read};
 use super::error::ApiError;
@@ -68,10 +69,15 @@ fn track_ids(params: &Params, name: &str) -> Result<Vec<i64>, ApiError> {
     params.all(name).map(track_id).collect()
 }
 
-fn validate_tracks(connection: &Connection, tracks: &[i64]) -> rusqlite::Result<bool> {
-    let mut statement = connection.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM tracks WHERE id = ?1 AND missing_since IS NULL)",
-    )?;
+fn validate_tracks(
+    connection: &Connection,
+    viewer: &Viewer,
+    tracks: &[i64],
+) -> rusqlite::Result<bool> {
+    let mut statement = connection
+        .prepare_cached(&viewer.query(
+            "SELECT EXISTS (SELECT 1 FROM tracks WHERE id = ?1 AND missing_since IS NULL)",
+        ))?;
     for track in tracks {
         if !statement.query_row([track], |row| row.get::<_, bool>(0))? {
             return Ok(false);
@@ -82,9 +88,13 @@ fn validate_tracks(connection: &Connection, tracks: &[i64]) -> rusqlite::Result<
 
 /// Which of the tracks are still known, even if their files are missing right now. Apps send plays
 /// and queues later, when some of their songs may be gone, and the rest should still be saved.
-fn known_tracks(connection: &Connection, tracks: &[i64]) -> rusqlite::Result<Vec<bool>> {
-    let mut statement =
-        connection.prepare_cached("SELECT EXISTS (SELECT 1 FROM tracks WHERE id = ?1)")?;
+fn known_tracks(
+    connection: &Connection,
+    viewer: &Viewer,
+    tracks: &[i64],
+) -> rusqlite::Result<Vec<bool>> {
+    let mut statement = connection
+        .prepare_cached(&viewer.query("SELECT EXISTS (SELECT 1 FROM tracks WHERE id = ?1)"))?;
     tracks
         .iter()
         .map(|track| statement.query_row([track], |row| row.get(0)))
@@ -97,7 +107,7 @@ fn required_number(params: &Params, name: &str) -> Result<i64, ApiError> {
 
 fn tracks_by_id(
     connection: &Connection,
-    user: i64,
+    viewer: &Viewer,
     tracks: impl Iterator<Item = i64>,
 ) -> rusqlite::Result<HashMap<i64, TrackRow>> {
     let mut tracks: Vec<_> = tracks.collect();
@@ -113,7 +123,7 @@ fn tracks_by_id(
         .join(",");
     Ok(browse::tracks(
         connection,
-        user,
+        viewer,
         &format!("WHERE {VISIBLE_TRACK} AND tracks.id IN ({ids})"),
         &[],
     )?

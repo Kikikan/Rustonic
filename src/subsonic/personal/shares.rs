@@ -12,6 +12,7 @@ use crate::config::ShareAccess;
 use crate::db::browse::{self, VISIBLE_TRACK};
 use crate::db::shares::{self as db, NewShare};
 use crate::db::users;
+use crate::db::viewer::Viewer;
 use crate::shares::{Links, MAX_DESCRIPTION_LENGTH, MAX_SONGS, new_selector};
 use crate::time::date_time;
 
@@ -55,13 +56,13 @@ fn after(now: i64, time: Duration) -> i64 {
 fn answer(
     connection: &Connection,
     links: &Links,
-    (user, username): (i64, &str),
+    (viewer, username): (&Viewer, &str),
     only: Option<i64>,
 ) -> rusqlite::Result<Element> {
     let mut list = Vec::new();
-    for share in db::list(connection, user, only)? {
-        let tracks = db::tracks(connection, share.id)?;
-        let songs = tracks_by_id(connection, user, tracks.iter().copied())?;
+    for share in db::list(connection, viewer.user(), only)? {
+        let tracks = db::tracks(connection, viewer, share.id)?;
+        let songs = tracks_by_id(connection, viewer, tracks.iter().copied())?;
         let entries = tracks
             .iter()
             .filter_map(|track| songs.get(track))
@@ -85,9 +86,9 @@ fn answer(
 
 pub async fn get_shares(state: &AppState, user: &RestUser) -> Result<Element, ApiError> {
     let links = links(state)?;
-    let (user, username) = (user.id(), user.username().to_owned());
+    let (viewer, username) = (user.viewer().clone(), user.username().to_owned());
     snapshot(state, move |connection| {
-        answer(connection, &links, (user, &username), None)
+        answer(connection, &links, (&viewer, &username), None)
     })
     .await
 }
@@ -98,20 +99,23 @@ enum Item {
 }
 
 /// The songs to share, or `None` if one of the items does not exist.
-fn songs_of(connection: &Connection, items: &[Item]) -> rusqlite::Result<Option<Vec<i64>>> {
+fn songs_of(
+    connection: &Connection,
+    viewer: &Viewer,
+    items: &[Item],
+) -> rusqlite::Result<Option<Vec<i64>>> {
     let mut tracks = Vec::new();
     for item in items {
         match *item {
             Item::Track(id) => {
-                if !validate_tracks(connection, &[id])? {
+                if !validate_tracks(connection, viewer, &[id])? {
                     return Ok(None);
                 }
                 tracks.push(id);
             }
             Item::Album(id) => {
                 let rest = format!("WHERE {VISIBLE_TRACK} AND tracks.album_id = ?1 {TRACK_ORDER}");
-                // No user has the ID 0. The personal data is not needed here.
-                let found = browse::tracks(connection, 0, &rest, &[Value::Integer(id)])?;
+                let found = browse::tracks(connection, viewer, &rest, &[Value::Integer(id)])?;
                 if found.is_empty() {
                     return Ok(None);
                 }
@@ -174,13 +178,13 @@ pub async fn create_share(
         description: description(params)?.unwrap_or_default(),
         expires_at,
     };
-    let (user, username) = (user.id(), user.username().to_owned());
-    let may_share = may_share(state, user);
+    let (viewer, username) = (user.viewer().clone(), user.username().to_owned());
+    let may_share = may_share(state, viewer.user());
     write(state, move |connection| {
         if let Err(error) = may_share(connection)? {
             return Ok(Err(error));
         }
-        let Some(tracks) = songs_of(connection, &items)? else {
+        let Some(tracks) = songs_of(connection, &viewer, &items)? else {
             return Ok(Err(not_found("Song or album")));
         };
         if tracks.len() > MAX_SONGS {
@@ -188,8 +192,8 @@ pub async fn create_share(
                 "A share can have at most {MAX_SONGS} songs."
             ))));
         }
-        let id = db::create(connection, user, &share, &tracks, now)?;
-        answer(connection, &links, (user, &username), Some(id)).map(Ok)
+        let id = db::create(connection, viewer.user(), &share, &tracks, now)?;
+        answer(connection, &links, (&viewer, &username), Some(id)).map(Ok)
     })
     .await
 }

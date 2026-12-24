@@ -4,6 +4,7 @@ use crate::AppState;
 use crate::auth::{now_millis, rest::RestUser};
 use crate::db::listenbrainz;
 use crate::db::personal::{count_play, playback as db, track_duration};
+use crate::db::viewer::Viewer;
 
 use super::super::error::ApiError;
 use super::super::items::{not_found, song};
@@ -48,10 +49,11 @@ pub async fn scrobble(
         ));
     }
     let submission = params.boolean("submission")?.unwrap_or(true);
+    let viewer = user.viewer().clone();
     let player = player(user, params);
     let (user, player_name) = (player.user, player.name.clone());
     let (answer, started) = write(state, move |connection| {
-        let known = known_tracks(connection, &tracks)?;
+        let known = known_tracks(connection, &viewer, &tracks)?;
         if !known.contains(&true) {
             return Ok(Err(not_found("Song")));
         }
@@ -59,7 +61,7 @@ pub async fn scrobble(
         // Without a time, the app has reported when the song started, or it starts to count now.
         let started = match tracks.as_slice() {
             [track] if submission && times.is_empty() => {
-                notice(connection, &player, *track, now)?.unwrap_or(now)
+                notice(connection, &viewer, &player, *track, now)?.unwrap_or(now)
             }
             _ => now,
         };
@@ -112,11 +114,12 @@ pub async fn scrobble(
 /// When this player reported that the song started, in milliseconds, if that can be this play.
 fn notice(
     connection: &Connection,
+    viewer: &Viewer,
     player: &db::Player,
     track: i64,
     now: i64,
 ) -> rusqlite::Result<Option<i64>> {
-    let Some(duration) = track_duration(connection, track)? else {
+    let Some(duration) = track_duration(connection, viewer, track)? else {
         return Ok(None);
     };
     let started = db::get(connection, player)?.filter(|entry| {
@@ -151,10 +154,11 @@ pub async fn report_playback(
         .filter(|&rate| rate.is_finite() && rate > 0.0)
         .ok_or_else(|| ApiError::generic("Invalid playback rate."))?;
     let ignore_scrobble = params.boolean("ignoreScrobble")?.unwrap_or(false);
+    let viewer = user.viewer().clone();
     let player = player(user, params);
     let (user, player_name) = (player.user, player.name.clone());
     let (answer, is_new) = write(state, move |connection| {
-        let Some(duration) = track_duration(connection, track)? else {
+        let Some(duration) = track_duration(connection, &viewer, track)? else {
             return Ok(Err(not_found("Song")));
         };
         let now = now_millis();
@@ -244,15 +248,16 @@ fn expired(playing: &db::Playing, now: i64, duration: i64) -> bool {
     now.saturating_sub(playing.updated) > until_end.saturating_add(STALE_GRACE_MS)
 }
 
-/// What every user plays. Stars and ratings of the songs are the caller's.
+/// What every user plays, from the folders that the caller may use. Stars and ratings of the songs
+/// are the caller's.
 pub async fn get_now_playing(state: &AppState, user: &RestUser) -> Result<Element, ApiError> {
-    let caller = user.id();
+    let viewer = user.viewer().clone();
     let now = now_millis();
     let (entries, tracks) = snapshot(state, move |connection| {
         let entries = db::all(connection)?;
         let tracks = tracks_by_id(
             connection,
-            caller,
+            &viewer,
             entries.iter().map(|entry| entry.playing.track),
         )?;
         Ok((entries, tracks))

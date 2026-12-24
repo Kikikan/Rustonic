@@ -1,5 +1,6 @@
 //! User accounts. A user is identified by issuer and subject, never by name.
 
+use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 /// The name given to a user whose provider sends none.
@@ -13,12 +14,14 @@ pub struct User {
     pub last_login_at: Option<i64>,
     /// The group for sharing that the user was in at the last sign-in.
     pub share_group: Option<String>,
+    /// The groups named by music folders that the user was in at the last sign-in.
+    pub folder_groups: Vec<String>,
 }
 
 impl User {
     /// The columns that `from_row` expects, from the `users` table.
     pub const COLUMNS: &str = "users.id, users.username, users.display_name, users.is_admin,
-        users.last_login_at, users.share_group";
+        users.last_login_at, users.share_group, users.folder_groups";
 
     pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
@@ -28,8 +31,17 @@ impl User {
             is_admin: row.get(3)?,
             last_login_at: row.get(4)?,
             share_group: row.get(5)?,
+            folder_groups: folder_groups(row, 6)?,
         })
     }
+}
+
+/// Reads the column `folder_groups`.
+pub fn folder_groups(row: &Row<'_>, column: usize) -> rusqlite::Result<Vec<String>> {
+    let text: String = row.get(column)?;
+    serde_json::from_str(&text).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
+    })
 }
 
 /// A user who has not been deleted, found by name without regard to ASCII case.
@@ -72,6 +84,8 @@ pub struct Profile {
     pub is_admin: bool,
     /// The configured group for sharing, if the user is in it.
     pub share_group: Option<String>,
+    /// The groups named by music folders that the user is in.
+    pub folder_groups: Vec<String>,
     /// SCIM is on, so the display name of a provisioned user comes from there.
     pub scim: bool,
 }
@@ -83,6 +97,7 @@ pub fn sign_in(
     profile: &Profile,
     now: i64,
 ) -> rusqlite::Result<Option<i64>> {
+    let folder_groups = serde_json::json!(profile.folder_groups).to_string();
     let known = connection
         .query_row(
             "SELECT id, active = 1 AND deleted_at IS NULL FROM users
@@ -97,7 +112,7 @@ pub fn sign_in(
             // The username stays, so that music apps keep working after a rename.
             connection.execute(
                 "UPDATE users SET is_admin = ?3, sign_in_refused = 0, last_login_at = ?4,
-                     share_group = ?6,
+                     share_group = ?6, folder_groups = ?7,
                      display_name = CASE
                          WHEN ?5 AND EXISTS (SELECT 1 FROM scim_profiles WHERE user_id = ?1)
                          THEN display_name ELSE coalesce(?2, display_name) END
@@ -108,7 +123,8 @@ pub fn sign_in(
                     profile.is_admin,
                     now,
                     profile.scim,
-                    profile.share_group
+                    profile.share_group,
+                    folder_groups
                 ],
             )?;
             Ok(Some(id))
@@ -117,8 +133,8 @@ pub fn sign_in(
             let wanted = profile.username.as_deref().unwrap_or(FALLBACK_USERNAME);
             connection.execute(
                 "INSERT INTO users (issuer, subject, username, display_name, is_admin,
-                     created_at, last_login_at, share_group)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+                     created_at, last_login_at, share_group, folder_groups)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8)",
                 params![
                     profile.issuer,
                     profile.subject,
@@ -126,7 +142,8 @@ pub fn sign_in(
                     wanted,
                     profile.is_admin,
                     now,
-                    profile.share_group
+                    profile.share_group,
+                    folder_groups
                 ],
             )?;
             Ok(Some(connection.last_insert_rowid()))
@@ -187,10 +204,10 @@ pub fn list_for_admin(
         .query_map([with_deleted], |row| {
             Ok(AdminUser {
                 user: User::from_row(row)?,
-                active: row.get(6)?,
-                manually_disabled: row.get(7)?,
-                sign_in_refused: row.get(8)?,
-                deleted: row.get(9)?,
+                active: row.get(7)?,
+                manually_disabled: row.get(8)?,
+                sign_in_refused: row.get(9)?,
+                deleted: row.get(10)?,
             })
         })?
         .collect()

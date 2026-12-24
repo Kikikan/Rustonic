@@ -3,6 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::sessions::Hash;
+use super::users;
 
 /// A key as the account page lists it.
 pub struct ApiKey {
@@ -22,6 +23,7 @@ pub struct Owner {
     pub allowed: bool,
     pub last_login_at: Option<i64>,
     pub last_used_at: Option<i64>,
+    pub folder_groups: Vec<String>,
 }
 
 pub fn create(
@@ -72,7 +74,7 @@ pub fn find_owner(connection: &Connection, key: &Hash) -> rusqlite::Result<Optio
         .query_row(
             "SELECT api_keys.id, username, is_admin,
                  active = 1 AND sign_in_refused = 0 AND deleted_at IS NULL,
-                 last_login_at, last_used_at, users.id
+                 last_login_at, last_used_at, users.id, folder_groups
              FROM api_keys JOIN users ON users.id = api_keys.user_id
              WHERE key_hash = ?1 AND revoked_at IS NULL",
             [key],
@@ -85,6 +87,7 @@ pub fn find_owner(connection: &Connection, key: &Hash) -> rusqlite::Result<Optio
                     allowed: row.get(3)?,
                     last_login_at: row.get(4)?,
                     last_used_at: row.get(5)?,
+                    folder_groups: users::folder_groups(row, 7)?,
                 })
             },
         )

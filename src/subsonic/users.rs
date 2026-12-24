@@ -26,7 +26,7 @@ pub async fn get_user(
         .await
         .map_err(database_error)?
         .ok_or_else(|| ApiError::not_found("User not found"))?;
-    Ok(envelope(true).child("user", element(state, &found, &folder_ids(state))))
+    Ok(envelope(true).child("user", element(state, &found)))
 }
 
 pub async fn get_users(state: &AppState, user: &RestUser) -> Result<Element, ApiError> {
@@ -34,11 +34,7 @@ pub async fn get_users(state: &AppState, user: &RestUser) -> Result<Element, Api
         return Err(ApiError::not_allowed("Only administrators can list users."));
     }
     let all = state.db.read(users::list).await.map_err(database_error)?;
-    let folders = folder_ids(state);
-    let list = all
-        .iter()
-        .map(|user| element(state, user, &folders))
-        .collect();
+    let list = all.iter().map(|user| element(state, user)).collect();
     Ok(envelope(true).child("users", Element::new().list("user", list)))
 }
 
@@ -47,14 +43,13 @@ fn database_error(error: crate::db::DbError) -> ApiError {
     ApiError::generic("The server cannot read users right now.")
 }
 
-/// Every user can use every music folder.
-fn folder_ids(state: &AppState) -> Vec<Value> {
-    let folders = state.library.folders();
-    folders.iter().map(|folder| folder.id.into()).collect()
-}
-
 /// The roles say what this server lets the user do.
-fn element(state: &AppState, user: &User, folders: &[Value]) -> Element {
+fn element(state: &AppState, user: &User) -> Element {
+    let folders: Vec<Value> = state
+        .library
+        .folders_for(user.is_admin, &user.folder_groups)
+        .map(|folder| folder.id.into())
+        .collect();
     Element::new()
         .attribute("username", user.username.as_str())
         .attribute("scrobblingEnabled", true)
@@ -73,5 +68,5 @@ fn element(state: &AppState, user: &User, folders: &[Value]) -> Element {
             state.config.shares.allows(user.share_group.as_deref()),
         )
         .attribute("videoConversionRole", false)
-        .values("folder", folders.to_vec())
+        .values("folder", folders)
 }

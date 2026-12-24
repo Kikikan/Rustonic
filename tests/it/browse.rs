@@ -12,7 +12,7 @@ use crate::library::wait_for;
 use crate::sign_in::{ADMINS, Setup};
 
 /// Writes a short MP3 with these tags.
-fn write_mp3(path: &Path, tags: &[(&str, &str)]) {
+pub fn write_mp3(path: &Path, tags: &[(&str, &str)]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut command = Command::new("ffmpeg");
     command
@@ -29,7 +29,7 @@ fn write_mp3(path: &Path, tags: &[(&str, &str)]) {
 }
 
 /// Writes a JPEG of one colour.
-fn write_jpeg(path: &Path, width: u32, height: u32) {
+pub fn write_jpeg(path: &Path, width: u32, height: u32) {
     let output = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
         .arg(format!("color=c=red:s={width}x{height}"))

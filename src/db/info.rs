@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 use super::browse::{ArtworkOwner, artwork_of};
 use super::personal::Media;
+use super::viewer::Viewer;
 
 /// What an ID names.
 #[derive(Clone, Copy)]
@@ -30,58 +31,80 @@ const TRACK_IN_DIRECTORY: &str = "SELECT tracks.id FROM directories AS top
     WHERE top.id = ?1 AND tracks.missing_since IS NULL
     ORDER BY tracks.path LIMIT 1";
 
-fn number(connection: &Connection, sql: &str, id: i64) -> rusqlite::Result<Option<i64>> {
-    connection.query_row(sql, [id], |row| row.get(0)).optional()
+fn number(
+    connection: &Connection,
+    viewer: &Viewer,
+    sql: &str,
+    id: i64,
+) -> rusqlite::Result<Option<i64>> {
+    connection
+        .query_row(&viewer.query(sql), [id], |row| row.get(0))
+        .optional()
 }
 
 /// The artist itself, the first artist of a song or album, or the album artist of a folder.
-pub fn artist(connection: &Connection, item: Item) -> rusqlite::Result<Option<Info>> {
+pub fn artist(
+    connection: &Connection,
+    viewer: &Viewer,
+    item: Item,
+) -> rusqlite::Result<Option<Info>> {
     let of_album = "SELECT artist_id FROM album_artists JOIN albums ON albums.id = album_id
         WHERE album_id = ?1 AND song_count > 0 ORDER BY position LIMIT 1";
     let found = match item {
-        Item::Artist(id) => Media::Artist.visible(connection, id)?.then_some(id),
-        Item::Album(id) => number(connection, of_album, id)?,
+        Item::Artist(id) => Media::Artist.visible(connection, viewer, id)?.then_some(id),
+        Item::Album(id) => number(connection, viewer, of_album, id)?,
         Item::Track(id) => number(
             connection,
+            viewer,
             "SELECT artist_id FROM track_artists JOIN tracks ON tracks.id = track_id
              WHERE track_id = ?1 AND missing_since IS NULL ORDER BY position LIMIT 1",
             id,
         )?,
-        Item::Directory(id) => match album_in_directory(connection, id)? {
-            Some(album) => number(connection, of_album, album)?,
+        Item::Directory(id) => match album_in_directory(connection, viewer, id)? {
+            Some(album) => number(connection, viewer, of_album, album)?,
             None => None,
         },
     };
     let Some(id) = found else {
         return Ok(None);
     };
-    describe(connection, "artists", ArtworkOwner::Artist, id).map(Some)
+    describe(connection, viewer, "artists", ArtworkOwner::Artist, id).map(Some)
 }
 
 /// The album itself, or the album of a song or folder. An artist has no single album.
-pub fn album(connection: &Connection, item: Item) -> rusqlite::Result<Option<Info>> {
+pub fn album(
+    connection: &Connection,
+    viewer: &Viewer,
+    item: Item,
+) -> rusqlite::Result<Option<Info>> {
     let found = match item {
-        Item::Album(id) => Media::Album.visible(connection, id)?.then_some(id),
+        Item::Album(id) => Media::Album.visible(connection, viewer, id)?.then_some(id),
         Item::Track(id) => number(
             connection,
+            viewer,
             "SELECT album_id FROM tracks WHERE id = ?1 AND missing_since IS NULL",
             id,
         )?,
-        Item::Directory(id) => album_in_directory(connection, id)?,
+        Item::Directory(id) => album_in_directory(connection, viewer, id)?,
         Item::Artist(_) => None,
     };
     let Some(id) = found else {
         return Ok(None);
     };
-    describe(connection, "albums", ArtworkOwner::Album, id).map(Some)
+    describe(connection, viewer, "albums", ArtworkOwner::Album, id).map(Some)
 }
 
-fn album_in_directory(connection: &Connection, id: i64) -> rusqlite::Result<Option<i64>> {
-    let Some(track) = number(connection, TRACK_IN_DIRECTORY, id)? else {
+fn album_in_directory(
+    connection: &Connection,
+    viewer: &Viewer,
+    id: i64,
+) -> rusqlite::Result<Option<i64>> {
+    let Some(track) = number(connection, viewer, TRACK_IN_DIRECTORY, id)? else {
         return Ok(None);
     };
     number(
         connection,
+        viewer,
         "SELECT album_id FROM tracks WHERE id = ?1",
         track,
     )
@@ -89,6 +112,7 @@ fn album_in_directory(connection: &Connection, id: i64) -> rusqlite::Result<Opti
 
 fn describe(
     connection: &Connection,
+    viewer: &Viewer,
     table: &str,
     owner: ArtworkOwner,
     id: i64,
@@ -101,6 +125,6 @@ fn describe(
     Ok(Info {
         id,
         musicbrainz_id,
-        has_image: artwork_of(connection, owner, id)?.is_some(),
+        has_image: artwork_of(connection, viewer, owner, id)?.is_some(),
     })
 }

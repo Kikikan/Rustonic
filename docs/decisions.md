@@ -64,7 +64,7 @@ Choices made along the way that the plan leaves open, or where it was not follow
 - **Covers.** In each folder, an image named `cover`, `folder`, `front` or `album` is preferred, in that order, then any other image. Only JPEG, PNG and WebP count, recognized from the content. Embedded pictures prefer the front cover. An album's cover is its folder's image, otherwise an embedded picture. Each distinct image is stored once, by its hash, with the place it was last seen.
 - **When scans run.** At startup, after `scan.interval`, when an administrator calls `startScan`, and 3 seconds after the last change in a watched folder. One scan runs at a time. A folder that cannot be watched is scanned on the interval only.
 - **`startScan` is for administrators.** The spec does not say who may call it. `getScanStatus` is for everyone: during a scan, `count` is the number of files looked at; between scans, the number of tracks.
-- **`getUser` lists every music folder** in `folder`, because every user can use every folder.
+- **`getUser` lists the user's music folders** in `folder`. See "Access to music folders" below.
 - **Licences.** `notify` is CC0-1.0 and one of its dependencies is BSL-1.0. Both are compatible with AGPL-3.0-or-later and are now allowed in `deny.toml`.
 - **Extra crate.** `unicode-normalization` removes accents for sorting.
 - **Speed.** With a release build on Windows, a first scan of 20,000 small MP3 files took about 100 seconds, and a scan without changes took half a second.
@@ -226,3 +226,14 @@ Choices made along the way that the plan leaves open, or where it was not follow
 - **Opus** has `R128_TRACK_GAIN` and `R128_ALBUM_GAIN`, which come first. They aim at -23 LUFS and ReplayGain 2 at -18, so 5 dB are added. Opus's output gain is not sent as `baseGain`, because decoders already apply it.
 - **Impossible values** are ignored: gains beyond 64 dB, peaks that are not above 0, and anything that is not a number.
 - **The sound is not changed.** The app applies the gain, also to converted songs, which carry no tags. Shared pages play songs without it.
+
+## Access to music folders
+
+- **Added on 2026-12-24** at the owner's request. Navidrome has the same feature, with checkboxes for each user. Here the identity provider owns the accounts, so `groups` of a music folder names groups instead. Without it, the folder is open to every user. Administrators may use every folder, like in Navidrome.
+- **Groups are read at sign-in**, like the administrator group. Only those named by a music folder are stored, so a newly named group counts from the next sign-in. Groups from SCIM are not used, as for the other roles.
+- **Hidden means not found.** Songs, albums, artists, folders and covers that only a hidden folder has give error 70, and so does its `musicFolderId`. Lists, searches, genres and what others are playing leave them out.
+- **One place for the filter.** Every query for a user takes a `Viewer`. For users who may not use every folder, it puts filtered versions of the tables `tracks`, `directories`, `albums` and `artists` in front of the query, under the same names, so subqueries cannot miss them. Totals, genres and covers of albums that have songs in several folders are then calculated from the songs that the user may see. Everyone else gets the totals that the scanner stored.
+- **Personal data stays.** Stars, ratings, bookmarks and entries of queues and playlists are hidden while the user may not use the folder, and come back with it. An app that replaces a whole playlist or queue also removes its hidden entries, like those of missing files.
+- **Shares** show what their owner may see. If the owner may no longer use a folder, its songs leave the share. Visitors need no access of their own, because giving access is what a share is for.
+- **`lastModified` in `getIndexes`** is never earlier than the start of the server and the last sign-in, because either can change the user's folders. Apps then load the lists again.
+- **What remains.** A public playlist with nothing but hidden songs is still listed, by name and empty. The scan status counts the songs of all folders.

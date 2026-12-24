@@ -26,9 +26,23 @@
 <p>SCIM provisioning is off.</p>
 {% endif %}
 
+<h2>Music folders</h2>
+<p>The configuration file names the groups that may use a folder. Changes in someone's groups apply when they sign in again.</p>
+<table>
+<thead><tr><th>Folder</th><th>Open to</th></tr></thead>
+<tbody>
+{% for folder in folders %}
+<tr>
+<td>{{ folder.name }}</td>
+<td>{% if let Some(groups) = folder.groups %}Administrators and {{ groups }}{% else %}Every user{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+
 <h2>Users</h2>
 <table>
-<thead><tr><th>Username</th><th>Display name</th><th>Role</th><th>Status</th><th>Last sign-in</th><th>Access</th></tr></thead>
+<thead><tr><th>Username</th><th>Display name</th><th>Role</th><th>Status</th><th>Music folders</th><th>Last sign-in</th><th>Access</th></tr></thead>
 <tbody>
 {% for account in users %}
 <tr>
@@ -36,6 +50,7 @@
 <td>{{ account.display_name }}</td>
 <td>{% if account.is_admin %}Administrator{% else %}User{% endif %}</td>
 <td>{{ account.status }}</td>
+<td>{% if account.folders.is_empty() %}None{% else %}{{ account.folders }}{% endif %}</td>
 <td>{% if let Some(last) = account.last_login %}<time datetime="{{ last }}">{{ last }}</time>{% else %}Never{% endif %}</td>
 <td>
 {% if account.can_disable %}

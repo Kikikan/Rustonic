@@ -46,6 +46,7 @@ impl FromRequestParts<AppState> for Admin {
 #[derive(Template)]
 #[template(path = "admin.html")]
 struct AdminPage {
+    folders: Vec<FolderRow>,
     users: Vec<Account>,
     scanning: bool,
     count: u64,
@@ -59,12 +60,19 @@ struct AdminPage {
     shares: Option<Vec<ShareRow>>,
 }
 
+struct FolderRow {
+    name: String,
+    /// `None` if every user may use the folder.
+    groups: Option<String>,
+}
+
 struct Account {
     id: i64,
     username: String,
     display_name: String,
     is_admin: bool,
     status: &'static str,
+    folders: String,
     last_login: Option<String>,
     can_disable: bool,
     can_enable: bool,
@@ -108,7 +116,13 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
             // With SCIM on, only the provider can undo what it did.
             let can_enable = user.id != admin
                 && (account.manually_disabled || (!scim_enabled && !account.active));
+            let folders: Vec<&str> = state
+                .library
+                .folders_for(user.is_admin, &user.folder_groups)
+                .map(|folder| folder.name.as_str())
+                .collect();
             Account {
+                folders: folders.join(", "),
                 id: user.id,
                 username: user.username,
                 display_name: user.display_name,
@@ -128,10 +142,20 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
             .map(|(share, owner)| ShareRow::new(&share, owner, None, access == ShareAccess::Public))
             .collect()
     });
+    let folders = state
+        .library
+        .folders()
+        .iter()
+        .map(|folder| FolderRow {
+            name: folder.name.clone(),
+            groups: folder.groups.as_ref().map(|groups| groups.join(", ")),
+        })
+        .collect();
     let (scanning, count) = state.library.status();
     page(
         StatusCode::OK,
         &AdminPage {
+            folders,
             users,
             scanning,
             count,

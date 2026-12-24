@@ -103,6 +103,7 @@ impl Library {
             id: ids[0],
             name: name.to_owned(),
             path: path.to_owned(),
+            groups: None,
         }
     }
 

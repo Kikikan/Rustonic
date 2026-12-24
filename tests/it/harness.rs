@@ -16,7 +16,7 @@ pub const PUBLIC_URL: &str = "http://localhost:4533";
 pub const CLIENT_SECRET: &str = "s3cret & more";
 
 /// A command for the server that uses the example configuration, with paths in `dir`. The music
-/// folder is `dir/music`.
+/// folder is `dir/music`. What `dir/folders.toml` holds is added to the configuration.
 pub fn command(dir: &TempDir) -> Command {
     let secret = dir.path().join("secret");
     fs::write(&secret, CLIENT_SECRET).unwrap();
@@ -24,10 +24,13 @@ pub fn command(dir: &TempDir) -> Command {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
     let music = dir.path().join("music");
     fs::create_dir_all(&music).unwrap();
-    let config = fs::read_to_string(example).unwrap().replace(
+    let mut config = fs::read_to_string(example).unwrap().replace(
         r#"path = "/music""#,
         &format!("path = '{}'", music.display()),
     );
+    if let Ok(more) = fs::read_to_string(dir.path().join("folders.toml")) {
+        config.push_str(&more);
+    }
     let config_path = dir.path().join("config.toml");
     fs::write(&config_path, config).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_Rustonic"));

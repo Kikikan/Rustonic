@@ -1,5 +1,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::db::viewer::Viewer;
+
 #[derive(Default)]
 pub struct SavedQueue {
     pub current: Option<i64>,
@@ -40,14 +42,14 @@ pub fn get(connection: &Connection, user: i64) -> rusqlite::Result<SavedQueue> {
     ).optional()?.unwrap_or_default())
 }
 
-pub fn entries(connection: &Connection, user: i64) -> rusqlite::Result<Vec<(i64, i64)>> {
-    let mut statement = connection.prepare_cached(
+pub fn entries(connection: &Connection, viewer: &Viewer) -> rusqlite::Result<Vec<(i64, i64)>> {
+    let mut statement = connection.prepare_cached(&viewer.query(
         "SELECT q.position, q.track_id FROM play_queue_tracks AS q
          JOIN tracks ON tracks.id = q.track_id AND tracks.missing_since IS NULL
          WHERE q.user_id = ?1 ORDER BY q.position",
-    )?;
+    ))?;
     statement
-        .query_map([user], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map([viewer.user()], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect()
 }
 
@@ -59,14 +61,14 @@ pub struct Bookmark {
     pub changed: i64,
 }
 
-pub fn bookmarks(connection: &Connection, user: i64) -> rusqlite::Result<Vec<Bookmark>> {
-    let mut statement = connection.prepare_cached(
+pub fn bookmarks(connection: &Connection, viewer: &Viewer) -> rusqlite::Result<Vec<Bookmark>> {
+    let mut statement = connection.prepare_cached(&viewer.query(
         "SELECT b.track_id, b.position_ms, b.comment, b.created_at, b.changed_at FROM bookmarks AS b
          JOIN tracks ON tracks.id = b.track_id AND tracks.missing_since IS NULL
          WHERE b.user_id = ?1 ORDER BY b.changed_at DESC, b.track_id",
-    )?;
+    ))?;
     statement
-        .query_map([user], |row| {
+        .query_map([viewer.user()], |row| {
             Ok(Bookmark {
                 track: row.get(0)?,
                 position: row.get(1)?,

@@ -20,8 +20,10 @@ use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
+use crate::auth::now;
 use crate::config::Config;
 use crate::db::library as stored;
+use crate::db::viewer::Viewer;
 use crate::db::{Db, DbError};
 
 /// After a change in a watched folder, the scan waits until nothing has changed for this long,
@@ -32,6 +34,8 @@ const WATCH_QUIET: Duration = Duration::from_secs(3);
 pub struct Library {
     db: Db,
     folders: Vec<Folder>,
+    /// When the server started, in Unix seconds.
+    opened_at: i64,
     interval: Duration,
     watch: bool,
     scanning: AtomicBool,
@@ -65,11 +69,13 @@ impl Library {
                 id,
                 name: folder.name.clone(),
                 path: folder.path.clone(),
+                groups: folder.groups.clone(),
             })
             .collect();
         Ok(Arc::new(Self {
             db,
             folders,
+            opened_at: now(),
             interval: config.scan.interval,
             watch: config.scan.watch,
             scanning: AtomicBool::new(false),
@@ -82,6 +88,41 @@ impl Library {
 
     pub fn folders(&self) -> &[Folder] {
         &self.folders
+    }
+
+    /// When the server started, in Unix seconds. Folders may have other groups since then.
+    pub fn opened_at(&self) -> i64 {
+        self.opened_at
+    }
+
+    /// The groups that music folders name, some perhaps more than once.
+    pub fn named_groups(&self) -> impl Iterator<Item = &String> {
+        self.folders
+            .iter()
+            .filter_map(|f| f.groups.as_ref())
+            .flatten()
+    }
+
+    /// The folders of a user who was in these groups at the last sign-in. Administrators may use
+    /// every folder.
+    pub fn folders_for(&self, is_admin: bool, groups: &[String]) -> impl Iterator<Item = &Folder> {
+        self.folders.iter().filter(move |folder| {
+            is_admin
+                || folder
+                    .groups
+                    .as_ref()
+                    .is_none_or(|named| named.iter().any(|group| groups.contains(group)))
+        })
+    }
+
+    /// How this user sees the library.
+    pub fn viewer(&self, user: i64, is_admin: bool, groups: &[String]) -> Viewer {
+        let folders: Vec<i64> = self
+            .folders_for(is_admin, groups)
+            .map(|folder| folder.id)
+            .collect();
+        let is_all = folders.len() == self.folders.len();
+        Viewer::new(user, (!is_all).then_some(folders))
     }
 
     /// Whether a scan is running, and the count that goes with it.

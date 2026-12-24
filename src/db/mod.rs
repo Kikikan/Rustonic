@@ -12,6 +12,7 @@ pub mod scim;
 pub mod sessions;
 pub mod shares;
 pub mod users;
+pub mod viewer;
 
 use std::fmt;
 use std::fs;
@@ -41,6 +42,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0011_listenbrainz.sql"),
     include_str!("../../migrations/0012_shares.sql"),
     include_str!("../../migrations/0013_replay_gain.sql"),
+    include_str!("../../migrations/0014_folder_groups.sql"),
 ];
 
 const MAX_READERS: usize = 4;

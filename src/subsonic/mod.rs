@@ -115,25 +115,25 @@ async fn handle(
         }
     };
     if transcoded {
-        return streaming::transcode_stream(&state, &params, parts).await;
+        return streaming::transcode_stream(&state, user.viewer(), &params, parts).await;
     }
     if media {
         let result = if method == "download" {
-            streaming::download(&state, &params, parts).await
+            streaming::download(&state, user.viewer(), &params, parts).await
         } else {
-            streaming::stream(&state, &params, parts).await
+            streaming::stream(&state, user.viewer(), &params, parts).await
         };
         return result.unwrap_or_else(|error| render(&error.response(), &format));
     }
     if matches!(method, "getCoverArt" | "getAvatar") {
         let result = match method {
-            "getCoverArt" => media::get_cover_art(&state, &params).await,
+            "getCoverArt" => media::get_cover_art(&state, user.viewer(), &params).await,
             _ => media::get_avatar(&params),
         };
         return result.unwrap_or_else(|error| render(&error.response(), &format));
     }
     let result = if method == "getTranscodeDecision" {
-        transcoding::get_transcode_decision(&state, &params, &capabilities).await
+        transcoding::get_transcode_decision(&state, user.viewer(), &params, &capabilities).await
     } else {
         call(&state, method, &user, &params).await
     };
@@ -157,23 +157,25 @@ async fn call(
         "getUsers" => users::get_users(state, user).await,
         "startScan" => scanning::start_scan(state, user),
         "getScanStatus" => Ok(scanning::get_scan_status(state)),
-        "getMusicFolders" => Ok(browse::get_music_folders(state)),
-        "getIndexes" => browse::get_indexes(state, user.id(), params).await,
-        "getMusicDirectory" => browse::get_music_directory(state, user.id(), params).await,
-        "getGenres" => browse::get_genres(state).await,
-        "getArtists" => browse::get_artists(state, user.id(), params).await,
-        "getArtist" => browse::get_artist(state, user.id(), params).await,
-        "getAlbum" => browse::get_album(state, user.id(), params).await,
-        "getSong" => browse::get_song(state, user.id(), params).await,
+        "getMusicFolders" => Ok(browse::get_music_folders(state, user.viewer())),
+        "getIndexes" => browse::get_indexes(state, user, params).await,
+        "getMusicDirectory" => browse::get_music_directory(state, user.viewer(), params).await,
+        "getGenres" => browse::get_genres(state, user.viewer()).await,
+        "getArtists" => browse::get_artists(state, user.viewer(), params).await,
+        "getArtist" => browse::get_artist(state, user.viewer(), params).await,
+        "getAlbum" => browse::get_album(state, user.viewer(), params).await,
+        "getSong" => browse::get_song(state, user.viewer(), params).await,
         "getAlbumList" => {
-            lists::get_album_list(state, user.id(), params, lists::Kind::Folders).await
+            lists::get_album_list(state, user.viewer(), params, lists::Kind::Folders).await
         }
-        "getAlbumList2" => lists::get_album_list(state, user.id(), params, lists::Kind::Tags).await,
-        "getRandomSongs" => lists::get_random_songs(state, user.id(), params).await,
-        "getSongsByGenre" => lists::get_songs_by_genre(state, user.id(), params).await,
-        "search" => search::search_old(state, user.id(), params).await,
-        "search2" => search::search(state, user.id(), params, search::Version::Two).await,
-        "search3" => search::search(state, user.id(), params, search::Version::Three).await,
+        "getAlbumList2" => {
+            lists::get_album_list(state, user.viewer(), params, lists::Kind::Tags).await
+        }
+        "getRandomSongs" => lists::get_random_songs(state, user.viewer(), params).await,
+        "getSongsByGenre" => lists::get_songs_by_genre(state, user.viewer(), params).await,
+        "search" => search::search_old(state, user.viewer(), params).await,
+        "search2" => search::search(state, user.viewer(), params, search::Version::Two).await,
+        "search3" => search::search(state, user.viewer(), params, search::Version::Three).await,
         "star" | "unstar" => personal::star(state, user, params, method == "star").await,
         "setRating" => personal::set_rating(state, user, params).await,
         "getStarred" | "getStarred2" => {
@@ -202,11 +204,11 @@ async fn call(
         "createShare" => personal::create_share(state, user, params).await,
         "updateShare" => personal::update_share(state, user, params).await,
         "deleteShare" => personal::delete_share(state, user, params).await,
-        "getArtistInfo" => info::artist(state, params, "artistInfo").await,
-        "getArtistInfo2" => info::artist(state, params, "artistInfo2").await,
-        "getAlbumInfo" | "getAlbumInfo2" => info::album(state, params).await,
-        "getLyrics" => lyrics::get_lyrics(state, params).await,
-        "getLyricsBySongId" => lyrics::get_lyrics_by_song_id(state, params).await,
+        "getArtistInfo" => info::artist(state, user.viewer(), params, "artistInfo").await,
+        "getArtistInfo2" => info::artist(state, user.viewer(), params, "artistInfo2").await,
+        "getAlbumInfo" | "getAlbumInfo2" => info::album(state, user.viewer(), params).await,
+        "getLyrics" => lyrics::get_lyrics(state, user.viewer(), params).await,
+        "getLyricsBySongId" => lyrics::get_lyrics_by_song_id(state, user.viewer(), params).await,
         "getInternetRadioStations" => radio::get_stations(state).await,
         "createInternetRadioStation" => radio::create_station(state, user, params).await,
         "updateInternetRadioStation" => radio::update_station(state, user, params).await,

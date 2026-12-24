@@ -4,6 +4,7 @@
 use crate::AppState;
 use crate::db::info::{self, Info, Item};
 use crate::db::online::{Entry, Kind};
+use crate::db::viewer::Viewer;
 
 use super::browse::read;
 use super::error::ApiError;
@@ -21,24 +22,35 @@ const IMAGE_SIZES: [(&str, u32); 3] = [
 /// `wrapper` is `artistInfo` or `artistInfo2`.
 pub async fn artist(
     state: &AppState,
+    viewer: &Viewer,
     params: &Params,
     wrapper: &'static str,
 ) -> Result<Element, ApiError> {
     let item = item(params)?;
-    let found = read(state, move |connection| info::artist(connection, item))
-        .await?
-        .ok_or_else(|| not_found("Artist"))?;
+    let viewer = viewer.clone();
+    let found = read(state, move |connection| {
+        info::artist(connection, &viewer, item)
+    })
+    .await?
+    .ok_or_else(|| not_found("Artist"))?;
     let online = online(state, Kind::Artist, &found).await;
     let element = element(state, params, ARTIST, &found, online.as_ref());
     Ok(envelope(true).child(wrapper, element))
 }
 
 /// Both album methods answer with `albumInfo`.
-pub async fn album(state: &AppState, params: &Params) -> Result<Element, ApiError> {
+pub async fn album(
+    state: &AppState,
+    viewer: &Viewer,
+    params: &Params,
+) -> Result<Element, ApiError> {
     let item = item(params)?;
-    let found = read(state, move |connection| info::album(connection, item))
-        .await?
-        .ok_or_else(|| not_found("Album"))?;
+    let viewer = viewer.clone();
+    let found = read(state, move |connection| {
+        info::album(connection, &viewer, item)
+    })
+    .await?
+    .ok_or_else(|| not_found("Album"))?;
     let online = online(state, Kind::Album, &found).await;
     let element = element(state, params, ALBUM, &found, online.as_ref());
     Ok(envelope(true).child("albumInfo", element))

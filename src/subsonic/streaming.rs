@@ -17,6 +17,7 @@ use tower_http::services::ServeFile;
 use crate::AppState;
 use crate::access::{Access, explain};
 use crate::db::library::{self, OriginalTrack};
+use crate::db::viewer::Viewer;
 use crate::library::tags::audio_type;
 use crate::transcode::{self, Codec, Output, Properties, Target};
 
@@ -28,10 +29,11 @@ use super::params::Params;
 /// `download`: always the original.
 pub async fn download(
     state: &AppState,
+    viewer: &Viewer,
     params: &Params,
     parts: Parts,
 ) -> Result<Response, ApiError> {
-    let track = track(state, params.required("id")?).await?;
+    let track = track(state, viewer, params.required("id")?).await?;
     let mut response = original(&track, parts).await?;
     if response.status().is_success() {
         response
@@ -43,8 +45,13 @@ pub async fn download(
 
 /// `stream`: the original, or a conversion if the app asks for another format, a lower bitrate
 /// or a later start.
-pub async fn stream(state: &AppState, params: &Params, parts: Parts) -> Result<Response, ApiError> {
-    let track = track(state, params.required("id")?).await?;
+pub async fn stream(
+    state: &AppState,
+    viewer: &Viewer,
+    params: &Params,
+    parts: Parts,
+) -> Result<Response, ApiError> {
+    let track = track(state, viewer, params.required("id")?).await?;
     let conversion = if params.get("format") == Some("raw") {
         None
     } else {
@@ -69,14 +76,19 @@ pub async fn original(track: &OriginalTrack, parts: Parts) -> Result<Response, A
 }
 
 /// `getTranscodeStream`. Unlike other methods, it reports errors with HTTP status codes.
-pub async fn transcode_stream(state: &AppState, params: &Params, parts: Parts) -> Response {
+pub async fn transcode_stream(
+    state: &AppState,
+    viewer: &Viewer,
+    params: &Params,
+    parts: Parts,
+) -> Response {
     let result = async {
         let bad = |error| (StatusCode::BAD_REQUEST, error);
         let text = params.required("transcodeParams").map_err(bad)?;
         let target = Target::parse(text)
             .ok_or_else(|| bad(ApiError::generic("Invalid value for transcodeParams.")))?;
         let offset = params.number("offset").map_err(bad)?.unwrap_or(0);
-        let track = media(state, params)
+        let track = media(state, viewer, params)
             .await
             .map_err(|error| (http_status(&error), error))?;
         if is_past_the_end(&track, offset) {
@@ -102,19 +114,24 @@ pub fn http_status(error: &ApiError) -> StatusCode {
 }
 
 /// The song that `mediaId` and `mediaType` name.
-pub async fn media(state: &AppState, params: &Params) -> Result<OriginalTrack, ApiError> {
+pub async fn media(
+    state: &AppState,
+    viewer: &Viewer,
+    params: &Params,
+) -> Result<OriginalTrack, ApiError> {
     let id = params.required("mediaId")?;
     match params.required("mediaType")? {
-        "song" => track(state, id).await,
+        "song" => track(state, viewer, id).await,
         "podcast" => Err(not_found("Podcast")),
         _ => Err(ApiError::new(10, "mediaType must be song or podcast.")),
     }
 }
 
-pub async fn track(state: &AppState, id: &str) -> Result<OriginalTrack, ApiError> {
+pub async fn track(state: &AppState, viewer: &Viewer, id: &str) -> Result<OriginalTrack, ApiError> {
     let id = parse(id, TRACK).ok_or_else(|| not_found("Song"))?;
+    let viewer = viewer.clone();
     read(state, move |connection| {
-        library::original_track(connection, id)
+        library::original_track(connection, &viewer, id)
     })
     .await?
     .ok_or_else(|| not_found("Song"))

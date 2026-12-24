@@ -195,6 +195,9 @@ async fn callback(
 
     let share_group = state.config.shares.allowed_group.clone();
     let share_group = share_group.filter(|group| identity.is_in(group));
+    let folder_groups = state.library.named_groups();
+    let folder_groups = folder_groups.filter(|group| identity.is_in(group));
+    let folder_groups = folder_groups.cloned().collect();
     let token = random_token()?;
     let token_hash = hash(&token);
     let profile = Profile {
@@ -203,6 +206,7 @@ async fn callback(
         username: identity.username,
         is_admin,
         share_group,
+        folder_groups,
         scim: state.config.scim.is_some(),
     };
     let signed_in = state

@@ -33,6 +33,8 @@ pub struct Folder {
     pub id: i64,
     pub name: String,
     pub path: PathBuf,
+    /// The groups that may use the folder, or `None` for every user.
+    pub groups: Option<Vec<String>>,
 }
 
 /// What a scan did.

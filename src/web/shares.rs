@@ -1,6 +1,8 @@
 //! What people see who open a shared link, and deleting shares on the account and administrator
 //! pages. Links give access to the songs of their share and nothing else.
 
+use std::sync::Arc;
+
 use askama::Template;
 use axum::Router;
 use axum::extract::{Path, Request, State};
@@ -15,6 +17,7 @@ use crate::auth::{CurrentUser, now};
 use crate::config::ShareAccess;
 use crate::db::library;
 use crate::db::shares::{self, Share, Song};
+use crate::db::viewer::Viewer;
 use crate::subsonic::{ApiError, media, streaming};
 use crate::time::date_time;
 
@@ -31,23 +34,30 @@ pub fn router() -> Router<AppState> {
         .route("/share/{token}/{position}", get(audio))
 }
 
-/// Finds the share of a link, checks that this visitor may open it, and reads from it.
+/// Finds the share of a link, checks that this visitor may open it, and reads from it. `work` sees
+/// what the owner of the share may see, whoever the visitor is.
 async fn open<T: Send + 'static>(
     state: &AppState,
     token: &str,
     user: Option<CurrentUser>,
-    work: impl FnOnce(&Connection, &Share) -> rusqlite::Result<T> + Send + 'static,
+    work: impl FnOnce(&Connection, &Viewer, &Share) -> rusqlite::Result<T> + Send + 'static,
 ) -> Result<(Share, T), Response> {
     let links = state.links.as_ref().ok_or_else(gone)?;
     let selector = links.verify(token).ok_or_else(gone)?;
     let now = now();
+    let library = Arc::clone(&state.library);
     let found = state
         .db
         .read(move |connection| {
             let Some(opened) = shares::open(connection, &selector, now)? else {
                 return Ok(None);
             };
-            let value = work(connection, &opened.share)?;
+            let owner = library.viewer(
+                opened.owner,
+                opened.owner_is_admin,
+                &opened.owner_folder_groups,
+            );
+            let value = work(connection, &owner, &opened.share)?;
             Ok(Some((opened, value)))
         })
         .await
@@ -108,7 +118,9 @@ async fn show(
     user: Option<CurrentUser>,
     method: Method,
 ) -> Response {
-    let songs = |connection: &Connection, share: &Share| shares::songs(connection, share.id);
+    let songs = |connection: &Connection, owner: &Viewer, share: &Share| {
+        shares::songs(connection, owner, share.id)
+    };
     let (share, songs) = match open(&state, &token, user, songs).await {
         Ok(found) => found,
         Err(response) => return response,
@@ -140,16 +152,17 @@ async fn cover(
     Path(token): Path<String>,
     user: Option<CurrentUser>,
 ) -> Response {
-    let artwork = |connection: &Connection, share: &Share| {
-        let songs = shares::songs(connection, share.id)?;
-        Ok(songs.iter().find_map(|song| song.artwork_id))
+    let artwork = |connection: &Connection, owner: &Viewer, share: &Share| {
+        let songs = shares::songs(connection, owner, share.id)?;
+        let artwork = songs.iter().find_map(|song| song.artwork_id);
+        Ok(artwork.map(|artwork| (owner.clone(), artwork)))
     };
-    let artwork = match open(&state, &token, user, artwork).await {
-        Ok((_, Some(artwork))) => artwork,
+    let (owner, artwork) = match open(&state, &token, user, artwork).await {
+        Ok((_, Some(found))) => found,
         Ok((_, None)) => return gone(),
         Err(response) => return response,
     };
-    media::artwork(&state, artwork, COVER_SIZE)
+    media::artwork(&state, &owner, artwork, COVER_SIZE)
         .await
         .unwrap_or_else(|error| failed(&error))
 }
@@ -161,12 +174,13 @@ async fn audio(
     user: Option<CurrentUser>,
     request: Request,
 ) -> Response {
-    let track = move |connection: &Connection, share: &Share| match shares::track_at(
-        connection, share.id, position,
-    )? {
-        Some(track) => library::original_track(connection, track),
-        None => Ok(None),
-    };
+    let track =
+        move |connection: &Connection, owner: &Viewer, share: &Share| match shares::track_at(
+            connection, share.id, position,
+        )? {
+            Some(track) => library::original_track(connection, owner, track),
+            None => Ok(None),
+        };
     let track = match open(&state, &token, user, track).await {
         Ok((_, Some(track))) => track,
         Ok((_, None)) => return gone(),

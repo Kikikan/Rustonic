@@ -120,6 +120,8 @@ pub struct Config {
 pub struct MusicFolder {
     pub name: String,
     pub path: PathBuf,
+    /// The groups that may use the folder, or `None` for every user.
+    pub groups: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -361,6 +363,18 @@ impl Config {
             }
             if folder.path.as_os_str().is_empty() {
                 return Err(invalid("music_folder.path", "must not be empty"));
+            }
+            if let Some(groups) = &folder.groups {
+                if groups.is_empty() {
+                    let problem = "must name a group. Leave it out to let every user in";
+                    return Err(invalid("music_folder.groups", problem));
+                }
+                if groups.iter().any(|group| group.trim().is_empty()) {
+                    return Err(invalid(
+                        "music_folder.groups",
+                        "must not contain empty names",
+                    ));
+                }
             }
         }
         if self.scan.interval.is_zero() {
@@ -734,6 +748,20 @@ mod tests {
             load(&example.replace(folder, ""), &[]),
             &["missing", "music_folder"],
         );
+    }
+
+    #[test]
+    fn folder_groups_must_have_names() {
+        let with = |groups: &str| {
+            let line = "path = \"/music\"";
+            load(&EXAMPLE.replace(line, &format!("{line}\n{groups}")), &[])
+        };
+        let groups = |config: Config| config.music_folders[0].groups.clone();
+        assert_eq!(groups(with("").ok().unwrap()), None);
+        let family = with("groups = [\"family\"]").ok().unwrap();
+        assert_eq!(groups(family), Some(vec!["family".to_owned()]));
+        assert_error(with("groups = []"), &["music_folder.groups"]);
+        assert_error(with("groups = [\"a\", \" \"]"), &["music_folder.groups"]);
     }
 
     #[test]

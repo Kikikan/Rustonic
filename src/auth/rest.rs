@@ -11,6 +11,7 @@ use axum::http::HeaderMap;
 use crate::AppState;
 use crate::config::Network;
 use crate::db::api_keys as stored_keys;
+use crate::db::viewer::Viewer;
 use crate::subsonic::{ApiError, Params};
 
 use super::api_keys::{self, Check};
@@ -25,15 +26,21 @@ const TRACKED_ADDRESSES: usize = 10_000;
 /// The user a music app signed in as.
 #[derive(Debug)]
 pub struct RestUser {
-    id: i64,
+    viewer: Viewer,
     key_id: i64,
     username: String,
     is_admin: bool,
+    last_login: i64,
 }
 
 impl RestUser {
     pub fn id(&self) -> i64 {
-        self.id
+        self.viewer.user()
+    }
+
+    /// What of the library this user may see.
+    pub fn viewer(&self) -> &Viewer {
+        &self.viewer
     }
 
     /// The API key this request came with.
@@ -47,6 +54,11 @@ impl RestUser {
 
     pub fn is_admin(&self) -> bool {
         self.is_admin
+    }
+
+    /// In Unix seconds, or 0 if the user has never signed in.
+    pub fn last_login(&self) -> i64 {
+        self.last_login
     }
 }
 
@@ -113,10 +125,13 @@ pub async fn authenticate(
         }
     };
     Ok(RestUser {
-        id: owner.user_id,
+        viewer: state
+            .library
+            .viewer(owner.user_id, owner.is_admin, &owner.folder_groups),
         key_id: owner.key_id,
         username: owner.username,
         is_admin: owner.is_admin,
+        last_login: owner.last_login_at.unwrap_or(0),
     })
 }
 

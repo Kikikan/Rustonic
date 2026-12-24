@@ -48,9 +48,10 @@ pub async fn save_queue(
         changed_at: now(),
         client: params.get("c").unwrap_or_default().to_owned(),
     };
+    let viewer = user.viewer().clone();
     let user = user.id();
     write(state, move |connection| {
-        let known = known_tracks(connection, &tracks)?;
+        let known = known_tracks(connection, &viewer, &tracks)?;
         if !tracks.is_empty() && !known.contains(&true) {
             return Ok(Err(not_found("Song")));
         }
@@ -80,11 +81,11 @@ pub async fn get_queue(
     user: &RestUser,
     by_index: bool,
 ) -> Result<Element, ApiError> {
-    let owner = user.id();
+    let viewer = user.viewer().clone();
     let (queue, entries, tracks) = snapshot(state, move |connection| {
-        let queue = db::get(connection, owner)?;
-        let entries = db::entries(connection, owner)?;
-        let tracks = tracks_by_id(connection, owner, entries.iter().map(|&(_, track)| track))?;
+        let queue = db::get(connection, viewer.user())?;
+        let entries = db::entries(connection, &viewer)?;
+        let tracks = tracks_by_id(connection, &viewer, entries.iter().map(|&(_, track)| track))?;
         Ok((queue, entries, tracks))
     })
     .await?;
@@ -138,10 +139,11 @@ pub async fn bookmark(
     } else {
         None
     };
+    let viewer = user.viewer().clone();
     let user = user.id();
     write(state, move |connection| {
         if let Some(bookmark) = bookmark {
-            if !super::Media::Track.visible(connection, track)? {
+            if !super::Media::Track.visible(connection, &viewer, track)? {
                 return Ok(Err(not_found("Song")));
             }
             db::save_bookmark(connection, user, &bookmark)?;
@@ -154,12 +156,12 @@ pub async fn bookmark(
 }
 
 pub async fn get_bookmarks(state: &AppState, user: &RestUser) -> Result<Element, ApiError> {
-    let owner = user.id();
+    let viewer = user.viewer().clone();
     let (bookmarks, tracks) = snapshot(state, move |connection| {
-        let bookmarks = db::bookmarks(connection, owner)?;
+        let bookmarks = db::bookmarks(connection, &viewer)?;
         let tracks = tracks_by_id(
             connection,
-            owner,
+            &viewer,
             bookmarks.iter().map(|bookmark| bookmark.track),
         )?;
         Ok((bookmarks, tracks))

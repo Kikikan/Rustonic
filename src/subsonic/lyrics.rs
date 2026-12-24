@@ -2,6 +2,7 @@
 
 use crate::AppState;
 use crate::db::library::{self, OriginalTrack};
+use crate::db::viewer::Viewer;
 use crate::library::lyrics::{self, Found, Lyrics};
 use crate::library::names::fold;
 
@@ -16,15 +17,20 @@ const MAX_CANDIDATES: usize = 10;
 
 /// The first lyrics of a song with this title and artist, as plain text. Nothing found gives an
 /// empty text, not an error.
-pub async fn get_lyrics(state: &AppState, params: &Params) -> Result<Element, ApiError> {
+pub async fn get_lyrics(
+    state: &AppState,
+    viewer: &Viewer,
+    params: &Params,
+) -> Result<Element, ApiError> {
     let title = fold(params.get("title").unwrap_or_default().trim());
     let artist = fold(params.get("artist").unwrap_or_default().trim());
     let mut songs = if title.is_empty() {
         // An artist alone does not name a song.
         Vec::new()
     } else {
+        let viewer = viewer.clone();
         read(state, move |connection| {
-            library::tracks_with_title(connection, &title)
+            library::tracks_with_title(connection, &viewer, &title)
         })
         .await?
     };
@@ -49,8 +55,12 @@ pub async fn get_lyrics(state: &AppState, params: &Params) -> Result<Element, Ap
 }
 
 /// All lyrics of a song. A song without lyrics has an empty list.
-pub async fn get_lyrics_by_song_id(state: &AppState, params: &Params) -> Result<Element, ApiError> {
-    let song = track(state, params.required("id")?).await?;
+pub async fn get_lyrics_by_song_id(
+    state: &AppState,
+    viewer: &Viewer,
+    params: &Params,
+) -> Result<Element, ApiError> {
+    let song = track(state, viewer, params.required("id")?).await?;
     let (song, found) = load(song).await?;
     if found.lyrics.is_empty() && found.denied {
         return Err(ApiError::generic(

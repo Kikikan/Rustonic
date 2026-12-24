@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use tokio::time::sleep;
 
-use crate::api::{App, create_key};
+use crate::api::App;
+use crate::folders::{key_of, restrict};
 use crate::sign_in::{ADMINS, Setup};
 
 const ARTISTS: usize = 500;
@@ -117,8 +118,11 @@ async fn answer_time(app: &App, method: &str, query: impl Fn(usize) -> String) -
 #[ignore = "takes minutes and needs a release build"]
 async fn performance_targets_are_met() {
     let setup = Setup::with(Default::default(), &[]).await;
-    let mut browser = setup.sign_in("1", "ann", &[ADMINS]).await;
-    let key = format!("apiKey={}", create_key(&mut browser, "phone").await);
+    restrict(&setup, r#"groups = ["family"]"#);
+    let setup = setup.restart(&[]);
+    let key = key_of(&setup, "1", "ann", &[ADMINS]).await;
+    // Sees every song, but through the filter for users who may not use every folder.
+    let limited = key_of(&setup, "2", "bob", &[]).await;
     let app = App::new(&setup);
     let empty = memory(setup.server.pid());
     write_library(&setup.server.music_dir());
@@ -144,6 +148,17 @@ async fn performance_targets_are_met() {
         format!("{key}&f=json&query={query}")
     })
     .await;
+    let limited_artists = answer_time(&app, "getArtists", |_| format!("{limited}&f=json")).await;
+    let limited_albums = answer_time(&app, "getAlbumList2", |number| {
+        let offset = number * ARTISTS * ALBUMS / REQUESTS;
+        format!("{limited}&f=json&type=alphabeticalByName&size=500&offset={offset}")
+    })
+    .await;
+    let limited_pages = answer_time(&app, "search3", |number| {
+        let offset = number * TRACKS / REQUESTS;
+        format!("{limited}&f=json&query=&songCount=500&songOffset={offset}")
+    })
+    .await;
     let busy = memory(setup.server.pid());
 
     let megabytes = |bytes: u64| bytes / 1_000_000;
@@ -153,6 +168,9 @@ async fn performance_targets_are_met() {
     println!("getArtists, 95 %       {artists:.1?}");
     println!("search3 pages, 95 %    {pages:.1?}");
     println!("search3 words, 95 %    {words:.1?}");
+    println!("getArtists, limited    {limited_artists:.1?}");
+    println!("albums, limited        {limited_albums:.1?}");
+    println!("search3 pages, limited {limited_pages:.1?}");
     println!("memory at the start    {} MB", megabytes(empty));
     println!("memory after the scans {} MB", megabytes(idle));
     println!("memory after requests  {} MB", megabytes(busy));
@@ -160,5 +178,8 @@ async fn performance_targets_are_met() {
     assert!(artists < ANSWER_TARGET);
     assert!(pages < ANSWER_TARGET);
     assert!(words < ANSWER_TARGET);
+    assert!(limited_artists < ANSWER_TARGET);
+    assert!(limited_albums < ANSWER_TARGET);
+    assert!(limited_pages < ANSWER_TARGET);
     assert!(idle < MEMORY_TARGET);
 }
