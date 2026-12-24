@@ -32,9 +32,7 @@ pub async fn download(
     parts: Parts,
 ) -> Result<Response, ApiError> {
     let track = track(state, params.required("id")?).await?;
-    let path = location(&track);
-    check_readable(&path).await?;
-    let mut response = serve(&path, &track.content_type, parts).await?;
+    let mut response = original(&track, parts).await?;
     if response.status().is_success() {
         response
             .headers_mut()
@@ -47,7 +45,6 @@ pub async fn download(
 /// or a later start.
 pub async fn stream(state: &AppState, params: &Params, parts: Parts) -> Result<Response, ApiError> {
     let track = track(state, params.required("id")?).await?;
-    let path = location(&track);
     let conversion = if params.get("format") == Some("raw") {
         None
     } else {
@@ -56,15 +53,19 @@ pub async fn stream(state: &AppState, params: &Params, parts: Parts) -> Result<R
         convert_to(&track, params.get("format"), limit, offset).map(|target| (target, offset))
     };
     match conversion {
-        None => {
-            check_readable(&path).await?;
-            serve(&path, &track.content_type, parts).await
-        }
+        None => original(&track, parts).await,
         Some((target, offset)) => {
             let estimate = params.boolean("estimateContentLength")? == Some(true);
             convert(state, &track, target, offset, estimate, parts).await
         }
     }
+}
+
+/// The song's file as it is.
+pub async fn original(track: &OriginalTrack, parts: Parts) -> Result<Response, ApiError> {
+    let path = location(track);
+    check_readable(&path).await?;
+    serve(&path, &track.content_type, parts).await
 }
 
 /// `getTranscodeStream`. Unlike other methods, it reports errors with HTTP status codes.

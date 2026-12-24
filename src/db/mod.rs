@@ -10,15 +10,21 @@ pub mod personal;
 pub mod radio;
 pub mod scim;
 pub mod sessions;
+pub mod shares;
 pub mod users;
 
 use std::fmt;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use tokio::sync::Semaphore;
+
+use crate::access::{Access, explain};
 
 /// Applied in order. The position is the schema version, so only ever add to the end.
 const MIGRATIONS: &[&str] = &[
@@ -33,6 +39,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0009_artist_ids.sql"),
     include_str!("../../migrations/0010_online.sql"),
     include_str!("../../migrations/0011_listenbrainz.sql"),
+    include_str!("../../migrations/0012_shares.sql"),
 ];
 
 const MAX_READERS: usize = 4;
@@ -170,6 +177,54 @@ fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
     )?;
     configure(&connection)?;
     Ok(connection)
+}
+
+/// Copies the database into a new file, also while the server is using it. Blocks.
+pub fn backup(source: &Path, target: &Path) -> Result<(), String> {
+    let from = open_reader(source)
+        .map_err(|error| format!("cannot open the database {}: {error}", source.display()))?;
+    create_private(target).map_err(|error| {
+        let problem = match error.kind() {
+            io::ErrorKind::AlreadyExists => "the file already exists".to_owned(),
+            _ => explain(&error, target, Access::Write),
+        };
+        format!("cannot create {}: {problem}", target.display())
+    })?;
+    copy(&from, target).map_err(|error| {
+        // Half a copy must not look like a backup.
+        let _ = fs::remove_file(target);
+        format!("cannot back up to {}: {error}", target.display())
+    })
+}
+
+/// Creates a file that only the server's user may read. Fails if it exists.
+pub fn create_private(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+fn copy(from: &Connection, target: &Path) -> Result<(), String> {
+    let text = |error: rusqlite::Error| error.to_string();
+    let mut to = Connection::open(target).map_err(text)?;
+    configure(&to).map_err(text)?;
+    // All pages in one step, so that no write can come in between.
+    let step = Backup::new(from, &mut to).and_then(|backup| backup.step(-1));
+    if step.map_err(text)? != StepResult::Done {
+        return Err("the database is busy".to_owned());
+    }
+    // The copy is one file, without a write-ahead log next to it.
+    to.pragma_update(None, "journal_mode", "DELETE")
+        .map_err(text)?;
+    let check: String = to
+        .pragma_query_value(None, "integrity_check", |row| row.get(0))
+        .map_err(text)?;
+    if check != "ok" {
+        return Err(format!("the copy is damaged: {check}"));
+    }
+    to.close().map_err(|(_, error)| text(error))
 }
 
 fn configure(connection: &Connection) -> rusqlite::Result<()> {

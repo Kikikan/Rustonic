@@ -76,6 +76,28 @@ the history of a ListenBrainz account.</p>
 </form>
 {% endif %}
 
+{% if let Some(shares) = shares %}
+<h2>Shares</h2>
+{% if shares.is_empty() %}
+<p>You share nothing. You can create links to songs and albums in your music app.</p>
+{% else %}
+<table>
+<thead><tr><th>Share</th><th>Open to</th><th>Expires</th><th>Visits</th><th></th></tr></thead>
+<tbody>
+{% for share in shares %}
+<tr>
+<td>{% if let Some(url) = share.url %}<a href="{{ url }}">{{ share.title }}</a>{% endif %}</td>
+<td>{% if share.public %}Everyone with the link{% else %}Signed-in users{% endif %}</td>
+<td>{% if share.expired %}Expired{% else %}<time datetime="{{ share.expires }}">{{ share.expires }}</time>{% endif %}</td>
+<td>{{ share.visits }}</td>
+<td><form method="post" action="/account/shares/{{ share.id }}/delete"><button>Delete</button></form></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% endif %}
+
 <h2>Session</h2>
 <form method="post" action="/auth/logout">
 <button>Sign out</button>

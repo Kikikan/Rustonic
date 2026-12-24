@@ -71,6 +71,21 @@ form.station input {
     width: 100%;
 }
 
+img.cover {
+    max-width: min(100%, 20rem);
+}
+
+ol.songs li {
+    margin-bottom: 1rem;
+    overflow-wrap: anywhere;
+}
+
+ol.songs audio {
+    display: block;
+    width: 100%;
+    margin-top: 0.25rem;
+}
+
 .notice {
     padding: 0.5rem 0.75rem;
     border-left: 0.25rem solid currentColor;

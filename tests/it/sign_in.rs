@@ -111,7 +111,7 @@ async fn begin(browser: &mut Browser) -> AuthorizationRequest {
     AuthorizationRequest::parse(&page.location.unwrap())
 }
 
-fn callback(code: &str, state: &str) -> String {
+pub fn callback(code: &str, state: &str) -> String {
     format!("/auth/callback?code={code}&state={state}")
 }
 

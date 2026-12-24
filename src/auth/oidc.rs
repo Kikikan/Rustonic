@@ -306,20 +306,25 @@ fn clean_username(name: &str) -> String {
 impl Identity {
     /// Decides whether this person may sign in, and if so, whether as an administrator.
     pub fn authorize(&self, settings: &config::Oidc) -> Result<bool, Refusal> {
-        let in_group = |wanted: &String| {
-            self.groups
-                .as_ref()
-                .is_some_and(|groups| groups.contains(wanted))
-        };
         if let Some(allowed) = &settings.allowed_group {
             if self.groups.is_none() {
                 return Err(Refusal::GroupsMissing);
             }
-            if !in_group(allowed) {
+            if !self.is_in(allowed) {
                 return Err(Refusal::NotInGroup);
             }
         }
-        Ok(settings.admin_group.as_ref().is_some_and(in_group))
+        Ok(settings
+            .admin_group
+            .as_ref()
+            .is_some_and(|group| self.is_in(group)))
+    }
+
+    /// Without a groups claim, the person is in no group.
+    pub fn is_in(&self, group: &String) -> bool {
+        self.groups
+            .as_ref()
+            .is_some_and(|groups| groups.contains(group))
     }
 }
 

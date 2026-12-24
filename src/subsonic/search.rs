@@ -103,6 +103,8 @@ pub async fn search(
     let words = words(params.get("query").unwrap_or_default());
     let pages = Pages::read(params)?;
     let folder = folder_value(music_folder(state, params)?);
+    // Albums and songs are chosen first and described afterwards. Otherwise SQLite would collect
+    // the details and play counts of everything that matches, only to show one page of it.
     let (artists, albums, songs) = read(state, move |connection| {
         let artists = browse::artists(
             connection,
@@ -118,8 +120,10 @@ pub async fn search(
             connection,
             user,
             &format!(
-                "WHERE albums.song_count > 0 AND {} AND {}
-                 ORDER BY albums.sort_name, albums.id LIMIT ?2 OFFSET ?3",
+                "WHERE albums.id IN (SELECT albums.id FROM albums
+                     WHERE albums.song_count > 0 AND {} AND {}
+                     ORDER BY albums.sort_name, albums.id LIMIT ?2 OFFSET ?3)
+                 ORDER BY albums.sort_name, albums.id",
                 album_in_folder(1),
                 matches("albums.search_text", &words, 4)
             ),
@@ -129,8 +133,10 @@ pub async fn search(
             connection,
             user,
             &format!(
-                "WHERE {VISIBLE_TRACK} AND (?1 IS NULL OR tracks.folder_id = ?1) AND {}
-                 ORDER BY tracks.sort_title, tracks.id LIMIT ?2 OFFSET ?3",
+                "WHERE tracks.id IN (SELECT tracks.id FROM tracks
+                     WHERE {VISIBLE_TRACK} AND (?1 IS NULL OR tracks.folder_id = ?1) AND {}
+                     ORDER BY tracks.sort_title, tracks.id LIMIT ?2 OFFSET ?3)
+                 ORDER BY tracks.sort_title, tracks.id",
                 matches("tracks.search_text", &words, 4)
             ),
             &values(&folder, pages.songs, &words),

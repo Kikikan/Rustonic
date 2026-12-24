@@ -42,6 +42,16 @@ ffmpeg = "ffmpeg"
 max_jobs = 2
 cache_size = "500MB"
 
+# Links to songs and albums, which users create in their music apps.
+#   off        no links
+#   signed_in  only people with an account can open them
+#   public     everyone who has a link can listen, without an account, until it expires
+[shares]
+access = "off"
+# allowed_group = "music-sharers"             # who may share; without it, every user
+default_expiry = "7d"                         # if the app names no time
+max_expiry = "30d"                            # at most 365d
+
 # Texts and pictures for artists and albums that have MusicBrainz IDs in their tags, loaded when an
 # app asks for them. MusicBrainz, Wikidata, Wikipedia, Wikimedia Commons and the Cover Art Archive
 # then see the address of this server and which artists and albums it has, but nothing about users.

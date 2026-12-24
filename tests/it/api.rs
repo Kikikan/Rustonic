@@ -63,7 +63,7 @@ impl App {
         self.send(request).await
     }
 
-    async fn send(&self, request: reqwest::RequestBuilder) -> Answer {
+    pub async fn send(&self, request: reqwest::RequestBuilder) -> Answer {
         let response = request.send().await.unwrap();
         let status = response.status();
         let headers = response.headers().clone();
@@ -76,7 +76,6 @@ impl App {
         }
     }
 
-    /// Calls a method with `f=json` and returns the `subsonic-response` object.
     /// Calls a method in JSON, checks the answer against the OpenSubsonic schema and returns
     /// its `subsonic-response` object.
     pub async fn json(&self, method: &str, query: &str) -> Value {

@@ -49,10 +49,17 @@ const OVERRIDES: &[(&str, Kind)] = &[
     ("transcoding.ffmpeg", Kind::Text),
     ("transcoding.max_jobs", Kind::Integer),
     ("transcoding.cache_size", Kind::Text),
+    ("shares.access", Kind::Text),
+    ("shares.allowed_group", Kind::Text),
+    ("shares.default_expiry", Kind::Text),
+    ("shares.max_expiry", Kind::Text),
     ("online.enabled", Kind::Bool),
     ("online.cache_size", Kind::Text),
     ("online.test_url", Kind::Text),
 ];
+
+/// The highest value of `shares.max_expiry`, so that no link is forgotten for good.
+const LONGEST_EXPIRY: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// A problem with the configuration. The message names the setting.
 #[derive(Debug)]
@@ -102,6 +109,8 @@ pub struct Config {
     pub scim: Option<Scim>,
     #[serde(default)]
     pub transcoding: Transcoding,
+    #[serde(default)]
+    pub shares: Shares,
     #[serde(default)]
     pub online: Online,
 }
@@ -179,6 +188,50 @@ impl Default for Transcoding {
             max_jobs: NonZeroUsize::MIN.saturating_add(1),
             cache_size: 500_000_000,
         }
+    }
+}
+
+/// Who may open shared links.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareAccess {
+    #[default]
+    Off,
+    /// Only people with an account.
+    SignedIn,
+    /// Everyone who has the link.
+    Public,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Shares {
+    pub access: ShareAccess,
+    /// Who may share. Everyone, if it is not set.
+    pub allowed_group: Option<String>,
+    /// For shares whose app names no time.
+    #[serde(deserialize_with = "duration")]
+    pub default_expiry: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub max_expiry: Duration,
+}
+
+impl Default for Shares {
+    fn default() -> Self {
+        Self {
+            access: ShareAccess::Off,
+            allowed_group: None,
+            default_expiry: Duration::from_secs(7 * 24 * 60 * 60),
+            max_expiry: Duration::from_secs(30 * 24 * 60 * 60),
+        }
+    }
+}
+
+impl Shares {
+    /// Whether a user may share. `group` is the group for sharing that they are known to be in.
+    pub fn allows(&self, group: Option<&str>) -> bool {
+        self.access != ShareAccess::Off
+            && (self.allowed_group.is_none() || self.allowed_group.as_deref() == group)
     }
 }
 
@@ -322,6 +375,7 @@ impl Config {
             ("oidc.groups_claim", Some(&oidc.groups_claim)),
             ("oidc.admin_group", oidc.admin_group.as_ref()),
             ("oidc.allowed_group", oidc.allowed_group.as_ref()),
+            ("shares.allowed_group", self.shares.allowed_group.as_ref()),
         ];
         for (setting, text) in texts {
             if text.is_some_and(|text| text.trim().is_empty()) {
@@ -333,6 +387,18 @@ impl Config {
         }
         if oidc.max_login_age.is_some_and(|age| age.is_zero()) {
             return Err(invalid("oidc.max_login_age", "must be longer than zero"));
+        }
+
+        let shares = &self.shares;
+        if shares.default_expiry.is_zero() {
+            return Err(invalid("shares.default_expiry", "must be longer than zero"));
+        }
+        if shares.max_expiry > LONGEST_EXPIRY {
+            return Err(invalid("shares.max_expiry", "must be at most 365d"));
+        }
+        if shares.default_expiry > shares.max_expiry {
+            let problem = "must not be longer than shares.max_expiry";
+            return Err(invalid("shares.default_expiry", problem));
         }
         Ok(())
     }
@@ -349,6 +415,19 @@ pub fn load_listen(
         listen: SocketAddr,
     }
     deserialize::<Listen>(read_table(path, env)?).map(|config| config.listen)
+}
+
+/// Reads only the data folder, for a backup.
+pub fn load_data_dir(
+    path: &Path,
+    env: impl Iterator<Item = (String, String)>,
+) -> Result<PathBuf, ConfigError> {
+    #[derive(Deserialize)]
+    struct Data {
+        #[serde(default = "default_data_dir")]
+        data_dir: PathBuf,
+    }
+    deserialize::<Data>(read_table(path, env)?).map(|config| config.data_dir)
 }
 
 fn read_table(
@@ -629,6 +708,9 @@ mod tests {
         assert_eq!(config.scan.interval, Duration::from_secs(86_400));
         assert_eq!(config.transcoding.cache_size, 500_000_000);
         assert!(config.scim.is_none());
+        assert_eq!(config.shares.access, ShareAccess::Off);
+        assert_eq!(config.shares.default_expiry, Duration::from_secs(604_800));
+        assert_eq!(config.shares.max_expiry, Duration::from_secs(2_592_000));
         assert!(!config.online.enabled);
         assert_eq!(config.online.cache_size, 200_000_000);
         assert_eq!(config.oidc.max_login_age, None);
@@ -673,6 +755,11 @@ mod tests {
             ("SCIM__TOKEN_FILE", "/nope", "scim.token_file"),
             ("TRANSCODING__MAX_JOBS", "0", "transcoding.max_jobs"),
             ("TRANSCODING__CACHE_SIZE", "99999999999TB", "cache_size"),
+            ("SHARES__ACCESS", "everyone", "shares.access"),
+            ("SHARES__ALLOWED_GROUP", " ", "shares.allowed_group"),
+            ("SHARES__DEFAULT_EXPIRY", "0d", "shares.default_expiry"),
+            ("SHARES__DEFAULT_EXPIRY", "31d", "shares.default_expiry"),
+            ("SHARES__MAX_EXPIRY", "366d", "shares.max_expiry"),
             ("ONLINE__ENABLED", "yes", "online.enabled"),
             ("ONLINE__CACHE_SIZE", "200", "online.cache_size"),
         ] {
@@ -683,6 +770,27 @@ mod tests {
             load(&EXAMPLE.replace("watch =", "wach ="), &[]),
             &["scan", "wach"],
         );
+    }
+
+    #[test]
+    fn sharing_needs_the_setting_and_the_group() {
+        let allows = |access, group: Option<&str>, user: Option<&str>| {
+            let shares = Shares {
+                access,
+                allowed_group: group.map(str::to_owned),
+                ..Shares::default()
+            };
+            shares.allows(user)
+        };
+        for access in [ShareAccess::SignedIn, ShareAccess::Public] {
+            assert!(allows(access, None, None));
+            assert!(allows(access, None, Some("old")));
+            assert!(allows(access, Some("new"), Some("new")));
+            assert!(!allows(access, Some("new"), Some("old")));
+            assert!(!allows(access, Some("new"), None));
+        }
+        assert!(!allows(ShareAccess::Off, None, None));
+        assert!(!allows(ShareAccess::Off, Some("new"), Some("new")));
     }
 
     #[test]

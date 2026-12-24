@@ -12,10 +12,13 @@ use crate::AppState;
 use crate::db::DbError;
 use crate::db::sessions;
 use crate::db::users::{self, Profile};
+use crate::shares;
 use crate::web;
 
 use super::oidc::{OidcError, Refusal};
-use super::session::{LOGIN_COOKIE, SESSION_COOKIE, SESSION_LIFETIME, cookie, set_cookie};
+use super::session::{
+    LOGIN_COOKIE, SESSION_COOKIE, SESSION_LIFETIME, SHARE_COOKIE, cookie, set_cookie,
+};
 use super::{hash, now, random_token};
 
 /// How long a user may take at the provider, in seconds.
@@ -106,7 +109,17 @@ impl IntoResponse for Failure {
     }
 }
 
-async fn login(State(state): State<AppState>) -> Result<Response, Failure> {
+#[derive(Deserialize)]
+struct Login {
+    /// The token of the share that the person wants to open.
+    share: Option<String>,
+}
+
+async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(login): Query<Login>,
+) -> Result<Response, Failure> {
     let start = state.oidc.start().await?;
     let state_hash = hash(&start.state);
     state
@@ -124,8 +137,18 @@ async fn login(State(state): State<AppState>) -> Result<Response, Failure> {
         .await?;
     // Ties the sign-in to this browser. Otherwise an attacker could have someone else finish a
     // sign-in that the attacker started, and so use the attacker's account without noticing.
-    let cookie = set_cookie(LOGIN_COOKIE, &start.state, LOGIN_LIFETIME);
-    Ok(([(SET_COOKIE, cookie)], Redirect::to(&start.url)).into_response())
+    let mut cookies = vec![(
+        SET_COOKIE,
+        set_cookie(LOGIN_COOKIE, &start.state, LOGIN_LIFETIME),
+    )];
+    if let Some(token) = login.share.filter(|token| shares::is_token(token)) {
+        let cookie = set_cookie(SHARE_COOKIE, &token, LOGIN_LIFETIME);
+        cookies.push((SET_COOKIE, cookie));
+    } else if cookie(&headers, SHARE_COOKIE).is_some() {
+        // Left over from a sign-in that was not finished.
+        cookies.push((SET_COOKIE, set_cookie(SHARE_COOKIE, "", 0)));
+    }
+    Ok((AppendHeaders(cookies), Redirect::to(&start.url)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -170,6 +193,8 @@ async fn callback(
         }
     };
 
+    let share_group = state.config.shares.allowed_group.clone();
+    let share_group = share_group.filter(|group| identity.is_in(group));
     let token = random_token()?;
     let token_hash = hash(&token);
     let profile = Profile {
@@ -177,6 +202,7 @@ async fn callback(
         subject: identity.subject,
         username: identity.username,
         is_admin,
+        share_group,
         scim: state.config.scim.is_some(),
     };
     let signed_in = state
@@ -195,14 +221,22 @@ async fn callback(
     if !signed_in {
         return Err(Failure::Disabled);
     }
-    let cookies = AppendHeaders([
+    let mut cookies = vec![
         (
             SET_COOKIE,
             set_cookie(SESSION_COOKIE, &token, SESSION_LIFETIME),
         ),
         (SET_COOKIE, set_cookie(LOGIN_COOKIE, "", 0)),
-    ]);
-    Ok((cookies, Redirect::to("/account")).into_response())
+    ];
+    let mut target = "/account".to_owned();
+    if let Some(token) = cookie(&headers, SHARE_COOKIE) {
+        cookies.push((SET_COOKIE, set_cookie(SHARE_COOKIE, "", 0)));
+        // Only a token can follow, so this cannot lead to another site.
+        if shares::is_token(token) {
+            target = shares::path(token);
+        }
+    }
+    Ok((AppendHeaders(cookies), Redirect::to(&target)).into_response())
 }
 
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, Failure> {

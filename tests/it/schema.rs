@@ -1,16 +1,22 @@
 //! Checks answers against the OpenSubsonic API description in `tests/schema/openapi.json`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use jsonschema::Validator;
 use serde_json::{Value, json};
 
-static COMPONENTS: LazyLock<Value> = LazyLock::new(|| {
+static SPEC: LazyLock<Value> = LazyLock::new(|| {
     let text = include_str!("../schema/openapi.json");
-    let mut spec: Value = serde_json::from_str(text).expect("the pinned schema is JSON");
-    spec["components"].take()
+    serde_json::from_str(text).expect("the pinned schema is JSON")
 });
+
+/// The names of all documented methods.
+pub fn methods() -> BTreeSet<String> {
+    let paths = SPEC["paths"].as_object().unwrap();
+    let name = |path: &String| path.strip_prefix("/rest/").unwrap().to_owned();
+    paths.keys().map(name).collect()
+}
 
 static VALIDATORS: LazyLock<Mutex<HashMap<String, Arc<Validator>>>> = LazyLock::new(Mutex::default);
 
@@ -21,7 +27,7 @@ fn schema_name(method: &str) -> String {
         Some(first) => format!("{}{}Response", first.to_uppercase(), chars.as_str()),
         None => String::new(),
     };
-    if COMPONENTS["schemas"].get(&name).is_some() {
+    if SPEC["components"]["schemas"].get(&name).is_some() {
         name
     } else {
         "SubsonicResponse".to_owned()
@@ -33,7 +39,7 @@ fn validator(name: &str) -> Arc<Validator> {
     let validator = validators.entry(name.to_owned()).or_insert_with(|| {
         let schema = json!({
             "$ref": format!("#/components/schemas/{name}"),
-            "components": *COMPONENTS,
+            "components": SPEC["components"],
         });
         Arc::new(jsonschema::validator_for(&schema).expect("the pinned schema compiles"))
     });

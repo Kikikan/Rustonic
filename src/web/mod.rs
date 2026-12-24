@@ -3,6 +3,7 @@
 mod admin;
 mod keys;
 mod listenbrainz;
+mod shares;
 
 use std::fmt::Display;
 use std::sync::Arc;
@@ -22,21 +23,36 @@ use axum::routing::{get, post};
 use crate::AppState;
 use crate::auth::{self, CurrentUser};
 
+// No `form-action`: it would block the redirect from the sign-in button to the provider.
+const PAGE_POLICY: &str =
+    "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'";
+/// Shared songs have a cover and a player.
+const SHARE_POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; \
+     media-src 'self'; base-uri 'none'; frame-ancestors 'none'";
+
 const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
-    // No `form-action`: it would block the redirect from the sign-in button to the provider.
-    (
-        CONTENT_SECURITY_POLICY,
-        "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'",
-    ),
     // Not `no-referrer`: browsers would then send no origin with our own forms.
     (REFERRER_POLICY, "same-origin"),
     (X_CONTENT_TYPE_OPTIONS, "nosniff"),
     (CACHE_CONTROL, "no-store"),
+    // Shared links may be posted where search engines find them.
+    (HeaderName::from_static("x-robots-tag"), "noindex"),
 ];
+
+fn secured(router: Router<AppState>, policy: &'static str) -> Router<AppState> {
+    router.layer(map_response(move |mut response: Response| {
+        let headers = response.headers_mut();
+        for (name, value) in SECURITY_HEADERS {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+        headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(policy));
+        std::future::ready(response)
+    }))
+}
 
 /// Every page and form for browsers, with the checks they all need.
 pub fn router(state: &AppState) -> Router<AppState> {
-    Router::new()
+    let pages = Router::new()
         .route("/", get(sign_in))
         .route("/account", get(keys::account))
         .route("/account/keys", post(keys::create))
@@ -46,26 +62,23 @@ pub fn router(state: &AppState) -> Router<AppState> {
             "/account/listenbrainz/disconnect",
             post(listenbrainz::disconnect),
         )
+        .route("/account/shares/{id}/delete", post(shares::delete))
         .merge(admin::router())
         .route("/style.css", get(style))
         .merge(auth::router())
         .layer(from_fn_with_state(
             Arc::clone(&state.config),
             auth::require_same_origin,
-        ))
-        .layer(map_response(async |mut response: Response| {
-            for (name, value) in SECURITY_HEADERS {
-                let value = HeaderValue::from_static(value);
-                response.headers_mut().insert(name, value);
-            }
-            response
-        }))
+        ));
+    secured(pages, PAGE_POLICY).merge(secured(shares::router(), SHARE_POLICY))
 }
 
 #[derive(Template)]
 #[template(path = "sign_in.html")]
 struct SignInPage<'a> {
     provider_name: &'a str,
+    /// The token of the share to open afterwards.
+    share: Option<&'a str>,
 }
 
 #[derive(Template)]
@@ -80,7 +93,13 @@ async fn sign_in(State(state): State<AppState>, user: Option<CurrentUser>) -> Re
         return Redirect::to("/account").into_response();
     }
     let provider_name = &state.config.oidc.provider_name;
-    page(StatusCode::OK, &SignInPage { provider_name })
+    page(
+        StatusCode::OK,
+        &SignInPage {
+            provider_name,
+            share: None,
+        },
+    )
 }
 
 async fn style() -> impl IntoResponse {

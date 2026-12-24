@@ -10,12 +10,15 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::auth::api_keys;
 use crate::auth::{CurrentUser, now};
+use crate::config::ShareAccess;
 use crate::db::api_keys as stored_keys;
 use crate::db::listenbrainz::{self, Account};
+use crate::db::shares;
 use crate::db::users::User;
 use crate::listenbrainz::MAX_TOKEN_LENGTH;
 use crate::time::date;
 
+use super::shares::ShareRow;
 use super::{error_page, internal_error, page};
 
 /// A key as the page shows it.
@@ -38,6 +41,8 @@ struct AccountPage {
     /// There is no ListenBrainz token, or it does not work any more.
     wants_token: bool,
     max_token_length: usize,
+    /// `None` if sharing is off.
+    shares: Option<Vec<ShareRow>>,
 }
 
 #[derive(Template)]
@@ -50,12 +55,13 @@ struct NewKeyPage<'a> {
 
 pub async fn account(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> Response {
     let user_id = user.id;
-    let (keys, listenbrainz) = match state
+    let (keys, listenbrainz, shares) = match state
         .db
         .read(move |connection| {
             Ok((
                 stored_keys::list(connection, user_id)?,
                 listenbrainz::account(connection, user_id)?,
+                shares::list(connection, user_id, None)?,
             ))
         })
         .await
@@ -72,6 +78,16 @@ pub async fn account(State(state): State<AppState>, CurrentUser(user): CurrentUs
             last_used: key.last_used_at.map_or_else(|| "never".to_owned(), date),
         })
         .collect();
+    let public = state.config.shares.access == ShareAccess::Public;
+    let shares = state.links.as_ref().map(|links| {
+        shares
+            .iter()
+            .map(|share| {
+                let url = links.url(&share.selector);
+                ShareRow::new(share, user.username.clone(), Some(url), public)
+            })
+            .collect()
+    });
     let paused_at = api_keys::paused_at(user.last_login_at, state.config.oidc.max_login_age);
     let pause = paused_at.map(|at| (date(at), now() >= at));
     page(
@@ -84,6 +100,7 @@ pub async fn account(State(state): State<AppState>, CurrentUser(user): CurrentUs
             wants_token: listenbrainz.as_ref().is_none_or(|account| account.refused),
             listenbrainz,
             max_token_length: MAX_TOKEN_LENGTH,
+            shares,
         },
     )
 }

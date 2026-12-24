@@ -13,7 +13,7 @@ mod radio;
 mod response;
 mod scanning;
 mod search;
-mod streaming;
+pub mod streaming;
 mod system;
 mod transcoding;
 mod users;
@@ -198,6 +198,10 @@ async fn call(
         "createBookmark" | "deleteBookmark" => {
             personal::bookmark(state, user, params, method == "createBookmark").await
         }
+        "getShares" => personal::get_shares(state, user).await,
+        "createShare" => personal::create_share(state, user, params).await,
+        "updateShare" => personal::update_share(state, user, params).await,
+        "deleteShare" => personal::delete_share(state, user, params).await,
         "getArtistInfo" => info::artist(state, params, "artistInfo").await,
         "getArtistInfo2" => info::artist(state, params, "artistInfo2").await,
         "getAlbumInfo" | "getAlbumInfo2" => info::album(state, params).await,

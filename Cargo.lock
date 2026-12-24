@@ -12,6 +12,7 @@ dependencies = [
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.4",
+ "hmac 0.13.0",
  "image",
  "jsonschema",
  "lofty",

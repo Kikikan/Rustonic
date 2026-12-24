@@ -11,12 +11,14 @@ pub struct User {
     pub display_name: String,
     pub is_admin: bool,
     pub last_login_at: Option<i64>,
+    /// The group for sharing that the user was in at the last sign-in.
+    pub share_group: Option<String>,
 }
 
 impl User {
     /// The columns that `from_row` expects, from the `users` table.
-    pub const COLUMNS: &str =
-        "users.id, users.username, users.display_name, users.is_admin, users.last_login_at";
+    pub const COLUMNS: &str = "users.id, users.username, users.display_name, users.is_admin,
+        users.last_login_at, users.share_group";
 
     pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
@@ -25,6 +27,7 @@ impl User {
             display_name: row.get(2)?,
             is_admin: row.get(3)?,
             last_login_at: row.get(4)?,
+            share_group: row.get(5)?,
         })
     }
 }
@@ -54,12 +57,21 @@ pub fn list(connection: &Connection) -> rusqlite::Result<Vec<User>> {
     users.collect()
 }
 
+/// The group for sharing that the user was in at the last sign-in.
+pub fn share_group(connection: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
+    connection.query_row("SELECT share_group FROM users WHERE id = ?1", [id], |row| {
+        row.get(0)
+    })
+}
+
 /// What the provider said about the person who signed in.
 pub struct Profile {
     pub issuer: String,
     pub subject: String,
     pub username: Option<String>,
     pub is_admin: bool,
+    /// The configured group for sharing, if the user is in it.
+    pub share_group: Option<String>,
     /// SCIM is on, so the display name of a provisioned user comes from there.
     pub scim: bool,
 }
@@ -85,11 +97,19 @@ pub fn sign_in(
             // The username stays, so that music apps keep working after a rename.
             connection.execute(
                 "UPDATE users SET is_admin = ?3, sign_in_refused = 0, last_login_at = ?4,
+                     share_group = ?6,
                      display_name = CASE
                          WHEN ?5 AND EXISTS (SELECT 1 FROM scim_profiles WHERE user_id = ?1)
                          THEN display_name ELSE coalesce(?2, display_name) END
                  WHERE id = ?1",
-                params![id, profile.username, profile.is_admin, now, profile.scim],
+                params![
+                    id,
+                    profile.username,
+                    profile.is_admin,
+                    now,
+                    profile.scim,
+                    profile.share_group
+                ],
             )?;
             Ok(Some(id))
         }
@@ -97,15 +117,16 @@ pub fn sign_in(
             let wanted = profile.username.as_deref().unwrap_or(FALLBACK_USERNAME);
             connection.execute(
                 "INSERT INTO users (issuer, subject, username, display_name, is_admin,
-                     created_at, last_login_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                     created_at, last_login_at, share_group)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
                 params![
                     profile.issuer,
                     profile.subject,
                     free_username(connection, wanted)?,
                     wanted,
                     profile.is_admin,
-                    now
+                    now,
+                    profile.share_group
                 ],
             )?;
             Ok(Some(connection.last_insert_rowid()))
@@ -166,10 +187,10 @@ pub fn list_for_admin(
         .query_map([with_deleted], |row| {
             Ok(AdminUser {
                 user: User::from_row(row)?,
-                active: row.get(5)?,
-                manually_disabled: row.get(6)?,
-                sign_in_refused: row.get(7)?,
-                deleted: row.get(8)?,
+                active: row.get(6)?,
+                manually_disabled: row.get(7)?,
+                sign_in_refused: row.get(8)?,
+                deleted: row.get(9)?,
             })
         })?
         .collect()

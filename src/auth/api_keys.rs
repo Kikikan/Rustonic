@@ -124,6 +124,7 @@ mod tests {
             subject: "1".to_owned(),
             username: Some("ann".to_owned()),
             is_admin: false,
+            share_group: None,
             scim: false,
         };
         let id = sign_in(&connection, &profile, NOW).unwrap().unwrap();

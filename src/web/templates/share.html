@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<h1>{{ title }}</h1>
+{% if has_cover %}<img class="cover" src="/share/{{ token }}/cover" alt="">{% endif %}
+{% if songs.is_empty() %}
+<p>These songs are not available right now.</p>
+{% endif %}
+<ol class="songs">
+{% for song in songs %}
+<li>
+<strong>{{ song.title }}</strong><br>
+{{ song.artist }} · {{ song.album }}
+<audio controls preload="none" src="/share/{{ token }}/{{ song.position }}"></audio>
+</li>
+{% endfor %}
+</ol>
+<p>This link works until <time datetime="{{ expires }}">{{ expires }}</time>.</p>
+{% endblock %}

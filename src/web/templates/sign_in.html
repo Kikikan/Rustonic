@@ -2,7 +2,12 @@
 {% block title %}Sign in{% endblock %}
 {% block content %}
 <h1>Rustonic</h1>
+{% if let Some(token) = share %}
+<p>Someone shared music with you. Sign in to listen to it.</p>
+<form method="post" action="/auth/login?share={{ token }}">
+{% else %}
 <form method="post" action="/auth/login">
+{% endif %}
 <button>Sign in with {{ provider_name }}</button>
 </form>
 {% endblock %}

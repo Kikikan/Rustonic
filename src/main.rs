@@ -11,6 +11,7 @@ mod listenbrainz;
 mod online;
 mod radio;
 mod scim;
+mod shares;
 mod subsonic;
 mod time;
 mod transcode;
@@ -42,10 +43,12 @@ use crate::db::Db;
 use crate::library::Library;
 use crate::listenbrainz::ListenBrainz;
 use crate::online::Online;
+use crate::shares::Links;
 use crate::transcode::Transcoder;
 
 const DEFAULT_CONFIG: &str = "/config/config.toml";
-const USAGE: &str = "usage: rustonic [--config FILE] [healthcheck]";
+const USAGE: &str = "usage: rustonic [--config FILE] [healthcheck | backup FILE]";
+const DATABASE: &str = "rustonic.db";
 
 // Together these stay below the 10 seconds a container gets to stop.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -66,6 +69,8 @@ struct AppState {
     /// Only there if the owner turned it on.
     online: Option<Arc<Online>>,
     listenbrainz: Arc<ListenBrainz>,
+    /// Only there if sharing is on.
+    links: Option<Arc<Links>>,
 }
 
 impl FromRef<AppState> for Db {
@@ -84,20 +89,30 @@ fn main() -> ExitCode {
     }
 }
 
+enum Command {
+    Serve,
+    Healthcheck,
+    /// Copies the database into this new file.
+    Backup(PathBuf),
+}
+
 struct Arguments {
     config: PathBuf,
-    healthcheck: bool,
+    command: Command,
 }
 
 fn parse_arguments(mut arguments: impl Iterator<Item = String>) -> Result<Arguments, String> {
     let mut parsed = Arguments {
         config: PathBuf::from(DEFAULT_CONFIG),
-        healthcheck: false,
+        command: Command::Serve,
     };
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--config" => parsed.config = arguments.next().ok_or(USAGE)?.into(),
-            "healthcheck" => parsed.healthcheck = true,
+            "healthcheck" => parsed.command = Command::Healthcheck,
+            "backup" => {
+                parsed.command = Command::Backup(arguments.next().ok_or(USAGE)?.into());
+            }
             _ => return Err(format!("unknown argument `{argument}`\n{USAGE}")),
         }
     }
@@ -112,9 +127,18 @@ fn environment() -> impl Iterator<Item = (String, String)> {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let arguments = parse_arguments(std::env::args().skip(1))?;
-    if arguments.healthcheck {
-        let listen = config::load_listen(&arguments.config, environment())?;
-        return Ok(health::check(listen)?);
+    match arguments.command {
+        Command::Serve => {}
+        Command::Healthcheck => {
+            let listen = config::load_listen(&arguments.config, environment())?;
+            return Ok(health::check(listen)?);
+        }
+        Command::Backup(target) => {
+            let data_dir = config::load_data_dir(&arguments.config, environment())?;
+            db::backup(&data_dir.join(DATABASE), &target)?;
+            println!("the database was copied to {}", target.display());
+            return Ok(());
+        }
     }
 
     tracing_subscriber::fmt()
@@ -157,7 +181,8 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
     }
 
     check_database_files(&config.data_dir)?;
-    let db = Db::open(&config.data_dir.join("rustonic.db"))?;
+    let db = Db::open(&config.data_dir.join(DATABASE))?;
+    let links = Links::open(&config)?;
     let listener = TcpListener::bind(config.listen)
         .await
         .map_err(|error| format!("setting `listen`: cannot use {}: {error}", config.listen))?;
@@ -183,6 +208,7 @@ async fn start(config: Config) -> Result<(), Box<dyn Error>> {
         transcoder: Arc::clone(&transcoder),
         online,
         listenbrainz: Arc::clone(&listenbrainz),
+        links,
     };
     // Stops with the runtime. A play that is on its way stays in the database.
     tokio::spawn(listenbrainz.run());

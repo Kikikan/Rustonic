@@ -133,7 +133,7 @@ Choices made along the way that the plan leaves open, or where it was not follow
 
 ## Milestone 10
 
-- **Scope.** Lyrics, internet radio, and artist and album information, as the plan confirms. Shares are on hold, because anyone with a link could listen without signing in. Podcasts, the jukebox and similar songs are not built. The methods of all of these still answer error 0 with a message that names the method.
+- **Scope.** Lyrics, internet radio, and artist and album information, as the plan confirms. Shares were on hold until 2026-12-24, because anyone with a link could listen without signing in; see below. Podcasts, the jukebox and similar songs are not built. The methods of all of these still answer error 0 with a message that names the method.
 - **No lyrics in the database.** The plan lists a `lyrics` table. Instead, the server reads lyrics from the files when an app asks for them. The database stays small, no library has to be scanned again, and a changed `.lrc` file counts at once.
 - **Where lyrics come from.** The file with the song's name and the ending `.lrc` or `.LRC`, then the tags: `USLT` and `SYLT` in ID3, `SYNCEDLYRICS`, `LYRICS` and `UNSYNCEDLYRICS` in Vorbis comments, and the lyrics fields of the other formats. Any of them, except `SYLT`, may hold LRC or plain text. Everything found is returned, synced lyrics first and equal ones once. `SYLT` frames that count MPEG frames instead of milliseconds are ignored.
 - **LRC files.** A line may have several times. Lines without a time continue the line before. The `offset` tag is applied by the server, because not every app does it, so the answer has no `offset`. The times of single words are removed. The language comes from the `la` tag, otherwise it is `und`. Files are UTF-8, or UTF-16 with a byte order mark, and anything else is read as Latin-1. Files over 1 MiB are ignored.
@@ -180,3 +180,41 @@ Choices made along the way that the plan leaves open, or where it was not follow
 - **The time of a play** is its start, as ListenBrainz wants it. It is what the app sends, otherwise when the app reported that the song started, otherwise the time of the request.
 - **Waiting plays** are in the database until ListenBrainz confirms them. There is at most one request per second for all users together. After a failure, the next try is a minute later, then twice as long each time, up to an hour. If a request with several plays is refused as invalid, they are sent one by one and only the invalid ones are dropped. If the server stops between sending and the confirmation, the same play is sent again with the same time. The ListenBrainz documentation does not say whether it then counts twice.
 - **A refused token** stops the sending, and the account page says so. Plays wait for a new token. They are deleted if the user disconnects or connects a different account, and when SCIM deletes the user.
+
+## Milestone 12
+
+- **Endpoint list.** On 2026-12-23 the published API description had the same 87 methods as the pinned copy. The only change that matters is a renamed field of the jukebox, which is not supported, so the copy stays as it is. A test calls every method in it, and fails if a later copy has a method that nobody decided about or that is missing in `docs/compatibility.md`.
+- **Access test.** Every method is called without a key, with a revoked key and as a disabled user, through GET and form POST. Only `getOpenSubsonicExtensions` answers.
+- **`rustonic backup FILE`** is new. The plan asks for SQLite's online backup, and the image has no SQLite program. The command uses the `backup` feature of `rusqlite`, so there is no new crate. It copies everything in one step, checks the copy, never replaces a file, and only the server's user may read the result. `docs/backup.md` explains restoring.
+- **Restoring** is tested twice: by the integration tests, in a new folder with the music at another path, and by `scripts/container-check.sh`, on an empty data volume. It has not been tried on a second real machine.
+- **Dependencies.** `cargo deny check` passed on 2026-12-23 with current advisories. The only exception is RUSTSEC-2023-0071, approved in milestone 2.
+- **Search.** `search2` and `search3` missed the target when an app pages through a large library: 129 ms. SQLite collected the details of every song and album before it chose the page. It now chooses the page first. The database is unchanged.
+- **Performance**, measured on 2026-12-23 with a release build, 50,000 generated songs by 500 artists, on the owner's Windows computer and in an Alpine container on it. Response times are the 95th percentile of 200 requests in a row. To repeat it: `cargo test --release -- --ignored --nocapture performance`.
+
+  | | Target | Windows | Alpine |
+  |---|---|---|---|
+  | Memory after the scans | 50 MB | 18 MB | 18 MB |
+  | `getArtists` | 100 ms | 1.3 ms | 2.0 ms |
+  | `search3`, pages of 500 songs | 100 ms | 43 ms | 45 ms |
+  | `search3`, words | 100 ms | 19 ms | 16 ms |
+  | Scan without changes | 30 s | 2.4 s | 0.7 s |
+  | First scan | none | 29 s | 24 s |
+
+- **Security review.** A new Claude session, which had not written milestones 1 to 11, read the code for sign-in, sessions, API keys, SCIM and personal data on 2026-12-23. It found nothing serious. Two small points were left as they are:
+  - Anyone can start sign-ins without limit, and each one is a small row in the database for 10 minutes. The reverse proxy can limit requests to `/auth/login`.
+  - Wrong SCIM tokens are not limited. With a random token, as `docs/providers.md` asks for, guessing is hopeless.
+
+## Shares
+
+- **Added on 2026-12-24** at the owner's request. `shares.access` is `off` by default. `signed_in` needs an account to open a link, and `public` does not. The spec describes only public links.
+- **A share remembers how it was made.** One made under `signed_in` still needs a sign-in after the setting changes to `public`, because its owner did not expect strangers. While the setting is `signed_in`, all shares need one.
+- **Links** are 16 random bytes and their HMAC-SHA256 with a key in `/data/share.key`. Apps ask for the link again with every `getShares`, so it cannot be stored as a hash only, like API keys. This way the server can compute it, and a copy of the database opens no share. Deleting the key and restarting the server ends all links at once.
+- **Every share expires**, after 7 days if the app names no time, and after 30 at most. Both can be set, up to a year. `expires=0`, which means "never" in the spec, gives the default in `createShare` and the longest time in `updateShare`. The answer has the real time. Owners can extend an expired share for 30 days, then it is removed when someone creates the next one.
+- **What a link opens** is the page, one cover and the songs by their position in the share. IDs of the library are not accepted, and the page names neither the owner nor any ID or path. The songs are fixed when the share is made, at most 1000.
+- **Checked with every request**, also for each song: the share has not expired or been deleted, and its owner is not disabled, deleted or refused, is still in `shares.allowed_group`, and has signed in within `max_login_age`. A download that is already running goes on. For every reason, visitors get the same answer with status 404. When SCIM deletes a user, the shares are deleted.
+- **`shares.allowed_group`** is checked at sign-in, like the administrator group. The name of the group is stored, so after the setting changes, users have to sign in again before they can share. They can always list and delete what they shared.
+- **Only original files** are sent. So visitors cannot keep ffmpeg busy, but a browser may not know the format.
+- **Signing in from a link** leads back to it. A cookie holds the token for 10 minutes, and only something in the form of a token is accepted, so it cannot lead to another site.
+- **Administrators** see all shares on their page, without the links, and can delete them. Through the API they manage only their own.
+- **What remains.** Anyone who gets a public link can use it until it expires, and can keep the songs. Links are in the browser's history and in the log of a reverse proxy. The server's own log does not have them.
+- **`hmac`** is a new direct dependency. It was already in the build through `openidconnect`.

@@ -9,10 +9,12 @@ use serde::Deserialize;
 
 use crate::AppState;
 use crate::auth::CurrentUser;
-use crate::db::{DbError, radio, scim, users};
+use crate::config::ShareAccess;
+use crate::db::{DbError, radio, scim, shares, users};
 use crate::radio::{MAX_NAME_LENGTH, MAX_URL_LENGTH, Station};
 use crate::time::date_time;
 
+use super::shares::ShareRow;
 use super::{error_page, internal_error, page};
 
 pub fn router() -> Router<AppState> {
@@ -21,6 +23,7 @@ pub fn router() -> Router<AppState> {
         .route("/admin/scan", post(scan))
         .route("/admin/users/{id}/disable", post(disable))
         .route("/admin/users/{id}/enable", post(enable))
+        .route("/admin/shares/{id}/delete", post(delete_share))
         .route("/admin/radio", post(add_station))
         .route("/admin/radio/{id}", post(change_station))
         .route("/admin/radio/{id}/delete", post(delete_station))
@@ -52,6 +55,8 @@ struct AdminPage {
     stations: Vec<(i64, Station)>,
     max_name_length: usize,
     max_url_length: usize,
+    /// `None` if sharing is off.
+    shares: Option<Vec<ShareRow>>,
 }
 
 struct Account {
@@ -77,10 +82,11 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
             } else {
                 None
             };
-            Ok((users, last, radio::list(connection)?))
+            let shares = shares::list_for_admin(connection)?;
+            Ok((users, last, radio::list(connection)?, shares))
         })
         .await;
-    let (accounts, last, stations) = match stored {
+    let (accounts, last, stations, shares) = match stored {
         Ok(value) => value,
         Err(error) => return internal_error(&error),
     };
@@ -114,6 +120,14 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
             }
         })
         .collect();
+    let access = state.config.shares.access;
+    let shares = (access != ShareAccess::Off).then(|| {
+        // Without the links: administrators only need to know that a share exists.
+        shares
+            .into_iter()
+            .map(|(share, owner)| ShareRow::new(&share, owner, None, access == ShareAccess::Public))
+            .collect()
+    });
     let (scanning, count) = state.library.status();
     page(
         StatusCode::OK,
@@ -127,6 +141,7 @@ async fn show(State(state): State<AppState>, Admin(admin): Admin) -> Response {
             stations,
             max_name_length: MAX_NAME_LENGTH,
             max_url_length: MAX_URL_LENGTH,
+            shares,
         },
     )
 }
@@ -170,6 +185,21 @@ async fn change_access(state: &AppState, actor: i64, id: i64, disable: bool) -> 
             "User not found",
             "This user is no longer available.",
         ),
+        Err(error) => internal_error(&error),
+    }
+}
+
+async fn delete_share(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(id): Path<i64>,
+) -> Response {
+    let deleted = state
+        .db
+        .write(move |connection| shares::delete_any(connection, id))
+        .await;
+    match deleted {
+        Ok(_) => Redirect::to("/admin").into_response(),
         Err(error) => internal_error(&error),
     }
 }

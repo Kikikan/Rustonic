@@ -49,6 +49,29 @@
 </tbody>
 </table>
 
+{% if let Some(shares) = shares %}
+<h2>Shares</h2>
+{% if shares.is_empty() %}
+<p>Nobody shares anything.</p>
+{% else %}
+<table>
+<thead><tr><th>Share</th><th>Owner</th><th>Open to</th><th>Expires</th><th>Visits</th><th></th></tr></thead>
+<tbody>
+{% for share in shares %}
+<tr>
+<td>{{ share.title }}</td>
+<td>{{ share.owner }}</td>
+<td>{% if share.public %}Everyone with the link{% else %}Signed-in users{% endif %}</td>
+<td>{% if share.expired %}Expired{% else %}<time datetime="{{ share.expires }}">{{ share.expires }}</time>{% endif %}</td>
+<td>{{ share.visits }}</td>
+<td><form method="post" action="/admin/shares/{{ share.id }}/delete"><button>Delete</button></form></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% endif %}
+
 <h2>Internet radio</h2>
 <p>Everyone sees these stations in their music apps. The apps play the stream address directly.</p>
 {% for (id, station) in stations %}

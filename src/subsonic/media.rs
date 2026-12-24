@@ -46,14 +46,7 @@ pub async fn get_cover_art(state: &AppState, params: &Params) -> Result<Response
     let (source, copies) = if let Some(found) = portrait {
         found
     } else if let Some(source) = local_cover(state, owner, number).await? {
-        let folder = state.config.cache_dir.join("covers");
-        (
-            source,
-            Copies {
-                folder,
-                limit: None,
-            },
-        )
+        (source, local_copies(state))
     } else if owner == ArtworkOwner::Album
         && let Some(found) = online_picture(state, Kind::Album, number).await
     {
@@ -61,7 +54,30 @@ pub async fn get_cover_art(state: &AppState, params: &Params) -> Result<Response
     } else {
         return Err(not_found("Cover art"));
     };
+    send(state, source, size, copies).await
+}
 
+/// An image from the library, made to fit in a square of this size.
+pub async fn artwork(state: &AppState, number: i64, size: u32) -> Result<Response, ApiError> {
+    let source = local_cover(state, ArtworkOwner::Artwork, number)
+        .await?
+        .ok_or_else(|| not_found("Cover art"))?;
+    send(state, source, Some(size), local_copies(state)).await
+}
+
+fn local_copies(state: &AppState) -> Copies {
+    Copies {
+        folder: state.config.cache_dir.join("covers"),
+        limit: None,
+    }
+}
+
+async fn send(
+    state: &AppState,
+    source: Source,
+    size: Option<u32>,
+    copies: Copies,
+) -> Result<Response, ApiError> {
     let _permit = state
         .resizes
         .acquire()

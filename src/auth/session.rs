@@ -22,6 +22,8 @@ use super::{hash, now};
 // Browsers accept the prefix only for secure cookies of exactly this host.
 pub const SESSION_COOKIE: &str = "__Host-rustonic_session";
 pub const LOGIN_COOKIE: &str = "__Host-rustonic_login";
+/// The share to go to after signing in.
+pub const SHARE_COOKIE: &str = "__Host-rustonic_share";
 
 /// 7 days, in seconds.
 pub const SESSION_LIFETIME: i64 = 7 * 24 * 60 * 60;

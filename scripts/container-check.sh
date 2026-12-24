@@ -242,4 +242,21 @@ start
 pass "data survives a new container, and an empty /cache does no harm"
 stop "SIGTERM stops the new container"
 
+# A clean machine has nothing but the image, the configuration, the music and the backup.
+"$engine" rm "$name" >/dev/null
+start
+rest "createPlaylist?name=Restored" | contains 'status="ok"' || fail "the playlist was not created"
+"$engine" exec "$name" rustonic backup /cache/backup.db >/dev/null || fail "the backup failed"
+[ "$("$engine" exec "$name" stat -c %a /cache/backup.db)" = 600 ] || fail "others can read the backup"
+stop "SIGTERM stops it after a backup"
+"$engine" rm "$name" >/dev/null
+"$engine" volume rm "$name-data" >/dev/null
+create_volume data
+"$engine" run --rm "${restricted[@]}" --entrypoint cp "$image" /cache/backup.db /data/rustonic.db
+start
+"$engine" logs "$name" 2>&1 | contains 'migrations applied: 0' || fail "the backup was not used"
+rest "getPlaylists?v=1.16.1" | contains 'name="Restored"' || fail "the backup does not have the playlist"
+pass "a backup made while running is restored on an empty data volume"
+stop "SIGTERM stops the restored server"
+
 echo "all container checks passed"

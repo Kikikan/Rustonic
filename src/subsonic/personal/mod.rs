@@ -4,6 +4,7 @@ mod annotations;
 mod playback;
 mod playlists;
 mod queue;
+mod shares;
 
 pub use annotations::{get_starred, get_top_songs, set_rating, star};
 pub use playback::{get_now_playing, report_playback, scrobble};
@@ -11,6 +12,7 @@ pub use playlists::{
     create_playlist, delete_playlist, get_playlist, get_playlists, update_playlist,
 };
 pub use queue::{bookmark, get_bookmarks, get_queue, save_queue};
+pub use shares::{create_share, delete_share, get_shares, update_share};
 
 use std::collections::HashMap;
 
