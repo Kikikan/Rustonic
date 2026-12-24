@@ -81,7 +81,7 @@ work with and without `.view`, through GET and form POST, and in XML, JSON and J
 |---|---|---|
 | `star` | Works | |
 | `unstar` | Works | |
-| `setRating` | Works | |
+| `setRating` | Works | `averageRating` is the average of all users |
 | `getStarred` | Works | |
 | `getStarred2` | Works | |
 | `scrobble` | Works | |

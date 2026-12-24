@@ -201,6 +201,7 @@ fn annotated(annotation: &Annotation) -> Element {
     Element::new()
         .optional("starred", annotation.starred_at.map(date_time))
         .optional("userRating", annotation.rating)
+        .optional("averageRating", annotation.average_rating)
         .optional("playCount", annotation.play_count)
         .optional("played", annotation.last_played.map(date_time))
 }

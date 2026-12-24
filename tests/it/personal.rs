@@ -158,7 +158,9 @@ async fn annotations_and_play_counts_only_follow_the_authenticated_user() {
     assert_eq!(song["song"]["userRating"], 5);
     let other = l.call(bob, "getSong", &format!("id={first}")).await;
     assert_eq!(other["song"]["userRating"], 2);
-    for field in ["starred", "playCount", "played", "averageRating"] {
+    assert_eq!(song["song"]["averageRating"], 3.5);
+    assert_eq!(other["song"]["averageRating"], 3.5);
+    for field in ["starred", "playCount", "played"] {
         assert!(other["song"][field].is_null(), "{field}: {other}");
     }
     let album_answer = l.call(alice, "getAlbum", &format!("id={album}")).await;
@@ -199,6 +201,52 @@ async fn annotations_and_play_counts_only_follow_the_authenticated_user() {
     let song = l.call(alice, "search3", "query=first").await;
     assert!(song["searchResult3"]["song"][0]["starred"].is_null());
     assert!(song["searchResult3"]["song"][0]["userRating"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn average_ratings_come_from_every_user_who_may_sign_in() {
+    let l = Library::start().await;
+    let Library {
+        alice,
+        bob,
+        first,
+        album,
+        artist,
+        ..
+    } = &l;
+    let mut carol = l.setup.sign_in("3", "carol", &[]).await;
+    let carol = format!("apiKey={}", create_key(&mut carol, "phone").await);
+    let items = [
+        ("getSong", "song", first),
+        ("getAlbum", "album", album),
+        ("getArtist", "artist", artist),
+    ];
+    for (method, child, id) in items {
+        let query = format!("id={id}");
+        let average = async || l.call(alice, method, &query).await[child]["averageRating"].clone();
+        assert!(average().await.is_null(), "{method}");
+        // The caller has no rating of their own.
+        for (user, rating) in [(bob, 5), (&carol, 4)] {
+            l.call(user, "setRating", &format!("{query}&rating={rating}"))
+                .await;
+        }
+        assert_eq!(average().await, 4.5, "{method}");
+        l.call(alice, "setRating", &format!("{query}&rating=4"))
+            .await;
+        assert_eq!(average().await, 4.33, "{method}");
+        l.call(&carol, "setRating", &format!("{query}&rating=0"))
+            .await;
+        assert_eq!(average().await, 4.5, "{method}");
+    }
+    l.setup
+        .server
+        .database()
+        .execute("UPDATE users SET active = 0 WHERE username = 'bob'", [])
+        .unwrap();
+    for (method, child, id) in items {
+        let answer = l.call(alice, method, &format!("id={id}")).await;
+        assert_eq!(answer[child]["averageRating"], 4.0, "{method}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

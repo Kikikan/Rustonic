@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::personal::{Annotation, Media};
+use super::personal::{Annotation, Media, average_ratings};
 use super::viewer::Viewer;
 use crate::library::tags::ReplayGain;
 use rusqlite::types::Value;
@@ -170,7 +170,9 @@ pub fn tracks(
              WHERE track_id IN ({ids}) ORDER BY track_id, position"
         ),
     )?;
+    let ratings = average_ratings(connection, Media::Track, &ids)?;
     for track in &mut tracks {
+        track.annotation.average_rating = ratings.get(&track.id).copied();
         track.artists = artists.remove(&track.id).unwrap_or_default();
         track.album_artists = album_artists
             .get(&track.album_id)
@@ -277,7 +279,9 @@ pub fn albums(
              GROUP BY album_id, genres.id ORDER BY album_id, min(track_genres.position), genres.name"
         )),
     )?;
+    let ratings = average_ratings(connection, Media::Album, &ids)?;
     for album in &mut albums {
+        album.annotation.average_rating = ratings.get(&album.id).copied();
         album.artists = artists.remove(&album.id).unwrap_or_default();
         album.genres = genres.remove(&album.id).unwrap_or_default();
     }
@@ -312,7 +316,16 @@ pub fn artists(
             })
         },
     )?;
-    rows.collect()
+    let mut artists = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    if artists.is_empty() {
+        return Ok(artists);
+    }
+    let ids = id_list(artists.iter().map(|artist| artist.id));
+    let ratings = average_ratings(connection, Media::Artist, &ids)?;
+    for artist in &mut artists {
+        artist.annotation.average_rating = ratings.get(&artist.id).copied();
+    }
+    Ok(artists)
 }
 
 fn personal_query(

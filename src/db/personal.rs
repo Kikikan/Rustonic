@@ -1,5 +1,7 @@
 //! Personal catalogue annotations and ordered track references.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::viewer::Viewer;
@@ -48,6 +50,8 @@ impl Media {
 pub struct Annotation {
     pub starred_at: Option<i64>,
     pub rating: Option<i64>,
+    /// From everyone's ratings. `average_ratings` reads it, after the rows are chosen.
+    pub average_rating: Option<f64>,
     pub play_count: Option<i64>,
     pub last_played: Option<i64>,
 }
@@ -57,10 +61,31 @@ impl Annotation {
         Ok(Self {
             starred_at: row.get(first)?,
             rating: row.get(first + 1)?,
+            average_rating: None,
             play_count: row.get(first + 2)?,
             last_played: row.get(first + 3)?,
         })
     }
+}
+
+/// The average rating of each of these items, from every user who may sign in, with two decimals.
+/// `ids` is a list for SQL. Items without a rating are left out.
+pub fn average_ratings(
+    connection: &Connection,
+    media: Media,
+    ids: &str,
+) -> rusqlite::Result<HashMap<i64, f64>> {
+    let subject = media.column();
+    let mut statement = connection.prepare(&format!(
+        "SELECT {subject}, round(avg(rating), 2)
+         FROM annotations JOIN users ON users.id = user_id
+         WHERE {subject} IN ({ids}) AND rating IS NOT NULL
+             AND active = 1 AND sign_in_refused = 0 AND deleted_at IS NULL
+         GROUP BY {subject}"
+    ))?;
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
 }
 
 pub enum Edit {
