@@ -437,6 +437,7 @@ pub fn record(
         sample_rate: tags.sample_rate,
         bit_depth: tags.bit_depth,
         channels: tags.channels,
+        replay_gain: tags.replay_gain,
         suffix,
         content_type: content_type.to_owned(),
         musicbrainz_id: tags.recording_id,

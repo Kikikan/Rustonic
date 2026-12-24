@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::personal::Media;
 use crate::library::names::{fold, sort_name};
-use crate::library::tags::Image;
+use crate::library::tags::{Image, ReplayGain};
 
 /// The names, disk location and audio properties of a track that is visible in the library.
 pub struct OriginalTrack {
@@ -307,6 +307,7 @@ pub struct TrackRecord {
     pub sample_rate: Option<u32>,
     pub bit_depth: Option<u8>,
     pub channels: Option<u8>,
+    pub replay_gain: ReplayGain,
     pub suffix: String,
     pub content_type: String,
     pub musicbrainz_id: Option<String>,
@@ -360,9 +361,10 @@ pub fn write_track(
         "INSERT INTO tracks (folder_id, directory_id, path, size, mtime, fingerprint, album_id,
              title, sort_title, artist_name, track_number, disc_number, year, duration_ms,
              bitrate, sample_rate, bit_depth, channels, suffix, content_type, musicbrainz_id,
-             artwork_id, created_at, updated_at, id, search_text)
+             artwork_id, created_at, updated_at, id, search_text,
+             track_gain, album_gain, track_peak, album_peak)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-             ?18, ?19, ?20, ?21, ?22, ?23, ?23, ?24, ?25)
+             ?18, ?19, ?20, ?21, ?22, ?23, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
          ON CONFLICT (id) DO UPDATE SET folder_id = excluded.folder_id,
              directory_id = excluded.directory_id, path = excluded.path, size = excluded.size,
              mtime = excluded.mtime, fingerprint = excluded.fingerprint,
@@ -375,6 +377,8 @@ pub fn write_track(
              suffix = excluded.suffix, content_type = excluded.content_type,
              musicbrainz_id = excluded.musicbrainz_id, artwork_id = excluded.artwork_id,
              updated_at = excluded.updated_at, search_text = excluded.search_text,
+             track_gain = excluded.track_gain, album_gain = excluded.album_gain,
+             track_peak = excluded.track_peak, album_peak = excluded.album_peak,
              missing_since = NULL
          RETURNING id",
         params![
@@ -409,6 +413,10 @@ pub fn write_track(
                 track.artists.join(" "),
                 track.album.name
             )),
+            track.replay_gain.track_gain,
+            track.replay_gain.album_gain,
+            track.replay_gain.track_peak,
+            track.replay_gain.album_peak,
         ],
         |row| row.get(0),
     )?;

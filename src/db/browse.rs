@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use super::personal::{Annotation, Media};
+use crate::library::tags::ReplayGain;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
 
@@ -25,6 +26,7 @@ pub struct TrackRow {
     pub sample_rate: Option<i64>,
     pub bit_depth: Option<i64>,
     pub channels: Option<i64>,
+    pub replay_gain: ReplayGain,
     pub suffix: String,
     pub content_type: String,
     pub size: i64,
@@ -85,6 +87,7 @@ const TRACK_COLUMNS: &str = "SELECT tracks.id, tracks.directory_id, tracks.title
         tracks.content_type, tracks.size, tracks.path, tracks.created_at,
         tracks.musicbrainz_id,
         coalesce(directories.artwork_id, tracks.artwork_id, albums.artwork_id),
+        tracks.track_gain, tracks.album_gain, tracks.track_peak, tracks.album_peak,
         personal.starred_at, personal.rating, nullif(personal.play_count, 0), personal.last_played
     FROM tracks JOIN albums ON albums.id = tracks.album_id
         JOIN directories ON directories.id = tracks.directory_id";
@@ -191,10 +194,16 @@ fn track_row(row: &Row<'_>) -> rusqlite::Result<TrackRow> {
         created_at: row.get(19)?,
         musicbrainz_id: row.get(20)?,
         artwork_id: row.get(21)?,
+        replay_gain: ReplayGain {
+            track_gain: row.get(22)?,
+            album_gain: row.get(23)?,
+            track_peak: row.get(24)?,
+            album_peak: row.get(25)?,
+        },
         artists: Vec::new(),
         album_artists: Vec::new(),
         genres: Vec::new(),
-        annotation: Annotation::read(row, 22)?,
+        annotation: Annotation::read(row, 26)?,
     })
 }
 

@@ -40,6 +40,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0010_online.sql"),
     include_str!("../../migrations/0011_listenbrainz.sql"),
     include_str!("../../migrations/0012_shares.sql"),
+    include_str!("../../migrations/0013_replay_gain.sql"),
 ];
 
 const MAX_READERS: usize = 4;

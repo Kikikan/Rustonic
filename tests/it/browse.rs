@@ -616,3 +616,41 @@ async fn album_id(library: &Library, query: &str) -> String {
         .unwrap()
         .to_owned()
 }
+
+#[tokio::test]
+async fn songs_have_their_replay_gain() {
+    let library = library().await;
+    let path = library.setup.server.music_dir().join("Gain/1.mp3");
+    write_mp3(
+        &path,
+        &[
+            ("title", "Quiet please"),
+            ("artist", "Gain"),
+            ("REPLAYGAIN_TRACK_GAIN", "-7.03 dB"),
+            ("REPLAYGAIN_TRACK_PEAK", "0.988553"),
+        ],
+    );
+    library.get("startScan", "").await;
+    wait_for(&library.app, &library.key, |status| {
+        status["scanning"] == false && status["count"] == 6
+    })
+    .await;
+
+    let found = library.get("search3", "query=quiet").await;
+    let song = &found["searchResult3"]["song"][0];
+    let expected = json!({"trackGain": -7.03, "trackPeak": 0.988553});
+    assert_eq!(song["replayGain"], expected);
+    let id = song["id"].as_str().unwrap();
+    let song = library.get("getSong", &format!("id={id}")).await;
+    assert_eq!(song["song"]["replayGain"], expected);
+    let query = format!("{}&id={id}", library.key);
+    let xml = library.app.get("getSong", &query).await.body;
+    assert!(
+        xml.contains(r#"<replayGain trackGain="-7.03" trackPeak="0.988553""#),
+        "{xml}"
+    );
+
+    // Without the tags it is there, but empty.
+    let found = library.get("search3", "query=something").await;
+    assert_eq!(found["searchResult3"]["song"][0]["replayGain"], json!({}));
+}

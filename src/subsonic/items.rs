@@ -3,6 +3,7 @@
 use crate::db::browse::{AlbumRow, ArtistRow, DirectoryRow, Named, TrackRow};
 use crate::db::personal::Annotation;
 use crate::library::names::display_sort_name;
+use crate::library::tags::ReplayGain;
 use crate::time::date_time;
 
 use super::error::ApiError;
@@ -82,6 +83,15 @@ fn genre_refs(genres: &[String]) -> Vec<Element> {
         .collect()
 }
 
+/// Always present, as the spec asks, but only with the values that are known.
+fn replay_gain(gain: &ReplayGain) -> Element {
+    Element::new()
+        .optional("trackGain", gain.track_gain)
+        .optional("albumGain", gain.album_gain)
+        .optional("trackPeak", gain.track_peak)
+        .optional("albumPeak", gain.album_peak)
+}
+
 /// A song, as `child`, `song` or `match`.
 pub fn song(track: &TrackRow) -> Element {
     annotated(&track.annotation)
@@ -121,6 +131,7 @@ pub fn song(track: &TrackRow) -> Element {
         .attribute("displayArtist", track.artist_name.as_str())
         .list("albumArtists", artist_refs(&track.album_artists))
         .attribute("displayAlbumArtist", track.album_artist_name.as_str())
+        .child("replayGain", replay_gain(&track.replay_gain))
 }
 
 /// An album with tags, for `getAlbum`, `getArtist`, `getAlbumList2` and `search3`.

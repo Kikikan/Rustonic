@@ -218,3 +218,11 @@ Choices made along the way that the plan leaves open, or where it was not follow
 - **Administrators** see all shares on their page, without the links, and can delete them. Through the API they manage only their own.
 - **What remains.** Anyone who gets a public link can use it until it expires, and can keep the songs. Links are in the browser's history and in the log of a reverse proxy. The server's own log does not have them.
 - **`hmac`** is a new direct dependency. It was already in the build through `openidconnect`.
+
+## ReplayGain
+
+- **Added on 2026-12-24** at the owner's request. The scanner reads the track and album gain and peak from the tags, and every song has them in `replayGain`. As the spec asks, the field is always there and leaves out what is unknown. Migration 0013 makes the next scan read every file again.
+- **Every tag of a file is searched**, because `mp3gain` writes its values in an APE tag next to the ID3 one.
+- **Opus** has `R128_TRACK_GAIN` and `R128_ALBUM_GAIN`, which come first. They aim at -23 LUFS and ReplayGain 2 at -18, so 5 dB are added. Opus's output gain is not sent as `baseGain`, because decoders already apply it.
+- **Impossible values** are ignored: gains beyond 64 dB, peaks that are not above 0, and anything that is not a number.
+- **The sound is not changed.** The app applies the gain, also to converted songs, which carry no tags. Shared pages play songs without it.

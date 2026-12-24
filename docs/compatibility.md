@@ -150,6 +150,8 @@ work with and without `.view`, through GET and form POST, and in XML, JSON and J
 - `ARTISTSORT` and similar tags are not used for sorting.
 - Artists are only split if the file has several artist tags. `A & B` in one tag is one artist.
 - Shared songs are played as they are, so a browser cannot play formats it does not know, such as ALAC in most browsers.
+- ReplayGain comes from the tags of the files. The server does not measure songs without them, does not
+  send `baseGain` or `fallbackGain`, and leaves the volume to the app.
 - Texts about artists and albums come from the English Wikipedia only.
 - **Not compared with gonic yet.** The plan wants a comparison by hand on the same library, with each
   difference explained here.

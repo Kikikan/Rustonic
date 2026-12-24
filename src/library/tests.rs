@@ -12,7 +12,7 @@ use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::id3::v2::Id3v2Tag;
 use lofty::mpeg::MpegFile;
 use lofty::picture::{MimeType, Picture, PictureType};
-use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagExt, TagItem};
+use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagExt, TagItem, TagType};
 use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
@@ -599,6 +599,74 @@ fn mp3_files_with_vorbis_names_for_musicbrainz_ids_join_their_album() {
         "a/2.mp3",
     );
     assert_eq!(recording, "recording-2");
+}
+
+type Gains = (Option<f64>, Option<f64>, Option<f64>, Option<f64>);
+
+fn gains(library: &Library, path: &str) -> Gains {
+    library
+        .connection()
+        .query_row(
+            "SELECT track_gain, album_gain, track_peak, album_peak FROM tracks WHERE path = ?1",
+            [path],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap()
+}
+
+fn push_gains(tag: &mut Tag) {
+    push(tag, ItemKey::ReplayGainTrackGain, "-7.03 dB");
+    push(tag, ItemKey::ReplayGainAlbumGain, "+1.50 dB");
+    push(tag, ItemKey::ReplayGainTrackPeak, "0.988553");
+    push(tag, ItemKey::ReplayGainAlbumPeak, "1.021");
+}
+
+#[test]
+fn replay_gain_is_read_from_every_format() {
+    let library = Library::new();
+    for format in FORMATS {
+        library.add(&format!("full.{format}"), format, |tag| {
+            basic("Song", "Ann", "Album")(tag);
+            push_gains(tag);
+        });
+    }
+    library.add("none.mp3", "mp3", basic("None", "Ann", "Album"));
+    library.add("bad.flac", "flac", |tag| {
+        basic("Bad", "Ann", "Album")(tag);
+        push(tag, ItemKey::ReplayGainTrackGain, "NaN dB");
+        push(tag, ItemKey::ReplayGainTrackPeak, "0.5");
+    });
+    library.add("r128.opus", "opus", |tag| {
+        basic("R128", "Ann", "Album")(tag);
+        push_gains(tag);
+        push(tag, ItemKey::R128TrackGain, "-1408");
+    });
+    // As mp3gain does it: a second tag, next to the ID3 one.
+    library.add("ape.mp3", "mp3", basic("Ape", "Ann", "Album"));
+    let mut ape = Tag::new(TagType::Ape);
+    push_gains(&mut ape);
+    ape.save_to_path(library.music().join("ape.mp3"), WriteOptions::default())
+        .unwrap();
+
+    assert_eq!(library.scan().failed, 0);
+    let all = (Some(-7.03), Some(1.5), Some(0.988553), Some(1.021));
+    for format in FORMATS {
+        assert_eq!(gains(&library, &format!("full.{format}")), all, "{format}");
+    }
+    assert_eq!(gains(&library, "ape.mp3"), all);
+    let title: String = library.one("SELECT title FROM tracks WHERE path = ?1", "ape.mp3");
+    assert_eq!(title, "Ape");
+    assert_eq!(gains(&library, "none.mp3"), (None, None, None, None));
+    assert_eq!(gains(&library, "bad.flac"), (None, None, Some(0.5), None));
+    assert_eq!(
+        gains(&library, "r128.opus"),
+        (Some(-0.5), Some(1.5), Some(0.988553), Some(1.021))
+    );
+
+    // Removed tags are forgotten.
+    library.add("full.flac", "flac", basic("Song", "Ann", "Album"));
+    library.scan();
+    assert_eq!(gains(&library, "full.flac"), (None, None, None, None));
 }
 
 #[test]

@@ -65,7 +65,68 @@ pub struct Tags {
     pub sample_rate: Option<u32>,
     pub bit_depth: Option<u8>,
     pub channels: Option<u8>,
+    pub replay_gain: ReplayGain,
     pub picture: Option<Image>,
+}
+
+/// How much louder or quieter to play a song, alone or as a part of its album, in dB. The peaks
+/// are the highest samples, where 1 is full scale.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct ReplayGain {
+    pub track_gain: Option<f64>,
+    pub album_gain: Option<f64>,
+    pub track_peak: Option<f64>,
+    pub album_peak: Option<f64>,
+}
+
+impl ReplayGain {
+    /// Each value comes from the first tag that has it. An MP3 file can have its other tags in
+    /// ID3 and these in APE, where `mp3gain` writes them.
+    fn from_tags(tags: &[&Tag]) -> Self {
+        let find = |key, parse: fn(&str) -> Option<f64>| {
+            tags.iter()
+                .find_map(|tag| tag.get_strings(key).find_map(parse))
+        };
+        // Opus has its own tags, and its standard forbids the usual ones.
+        Self {
+            track_gain: find(ItemKey::R128TrackGain, r128_gain)
+                .or_else(|| find(ItemKey::ReplayGainTrackGain, gain)),
+            album_gain: find(ItemKey::R128AlbumGain, r128_gain)
+                .or_else(|| find(ItemKey::ReplayGainAlbumGain, gain)),
+            track_peak: find(ItemKey::ReplayGainTrackPeak, peak),
+            album_peak: find(ItemKey::ReplayGainAlbumPeak, peak),
+        }
+    }
+}
+
+/// No real song needs a larger change, and a wrong one could be painfully loud.
+const MAX_GAIN: f64 = 64.0;
+/// ReplayGain 2 aims at -18 LUFS, and the Opus tags at -23.
+const R128_OFFSET: f64 = 5.0;
+
+/// A gain such as `-7.03 dB`. The unit may be missing.
+fn gain(text: &str) -> Option<f64> {
+    let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    let number = text
+        .trim_end_matches(['d', 'D', 'b', 'B'])
+        .trim_end()
+        .parse()
+        .ok()?;
+    // Also refuses what is not a number, which JSON cannot hold.
+    (-MAX_GAIN..=MAX_GAIN).contains(&number).then_some(number)
+}
+
+/// A gain of the Opus tags, in steps of 1/256 dB, as the ReplayGain that sounds the same.
+fn r128_gain(text: &str) -> Option<f64> {
+    let steps: i16 = clean(text)?.parse().ok()?;
+    let number = f64::from(steps) / 256.0 + R128_OFFSET;
+    (-MAX_GAIN..=MAX_GAIN).contains(&number).then_some(number)
+}
+
+/// Lossy formats can have peaks above 1. Zero says nothing, and apps might divide by it.
+fn peak(text: &str) -> Option<f64> {
+    let number: f64 = clean(text)?.parse().ok()?;
+    (number.is_finite() && number > 0.0).then_some(number)
 }
 
 /// An image, identified by the hash of its content.
@@ -165,6 +226,9 @@ pub fn read(path: &Path) -> Result<Tags, lofty::error::FileParseError> {
     if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
         read_tag(tag, &mut tags);
     }
+    let primary = file.primary_tag();
+    let all: Vec<&Tag> = primary.into_iter().chain(file.tags()).collect();
+    tags.replay_gain = ReplayGain::from_tags(&all);
     tags.release_id = tags.release_id.or(ids.release);
     tags.recording_id = tags.recording_id.or(ids.recording);
     if tags.artist_ids.is_empty() {
@@ -327,6 +391,28 @@ mod tests {
         assert_eq!(year("99"), None);
         assert_eq!(year("abcd"), None);
         assert_eq!(year("２０２４"), None);
+    }
+
+    #[test]
+    fn gains_and_peaks_are_checked() {
+        assert_eq!(gain("-7.03 dB"), Some(-7.03));
+        assert_eq!(gain(" +2.5DB\0"), Some(2.5));
+        assert_eq!(gain("0"), Some(0.0));
+        for bad in [
+            "", "dB", "loud", "NaN", "inf", "-inf dB", "900 dB", "1,5 dB",
+        ] {
+            assert_eq!(gain(bad), None, "{bad}");
+        }
+        assert_eq!(r128_gain("0"), Some(5.0));
+        assert_eq!(r128_gain("-1408"), Some(-0.5));
+        for bad in ["", "-1.5", "40000", "32767", "-3 dB"] {
+            assert_eq!(r128_gain(bad), None, "{bad}");
+        }
+        assert_eq!(peak("0.988553"), Some(0.988553));
+        assert_eq!(peak(" 1.2 "), Some(1.2));
+        for bad in ["", "0", "-1", "NaN", "inf"] {
+            assert_eq!(peak(bad), None, "{bad}");
+        }
     }
 
     #[test]
